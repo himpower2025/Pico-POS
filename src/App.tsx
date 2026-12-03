@@ -12,6 +12,8 @@ import {
   Trash2, AlertTriangle, CheckCircle2, ShoppingBag, X, Info, ChefHat 
 } from 'lucide-react';
 import { playDingDong, playWarningSound, playSuccessSound } from './utils/sound';
+import { getApps, getApp } from 'firebase/app';
+import { getAuth, signOut } from 'firebase/auth';
 import { 
   syncMenuWithCache, 
   updateServerMenuItem, 
@@ -22,8 +24,7 @@ import {
   syncTablesWithFirebase, 
   saveTablesToFirebase, 
   saveStoreProfileToFirebase,
-  updateServerOrderStatus,
-  logoutFirebaseUser
+  updateServerOrderStatus
 } from './services/firebaseService';
 import { formatCurrency } from './lib/utils';
 
@@ -414,7 +415,13 @@ const App: React.FC = () => {
     try {
       localStorage.removeItem('pico_active_store_profile');
     } catch {}
-    await logoutFirebaseUser();
+    try {
+      if (getApps().length > 0) {
+        await signOut(getAuth(getApp()));
+      }
+    } catch (err) {
+      console.warn('[Firebase Auth] Sign out warning:', err);
+    }
     setStoreProfile(null);
     setOrders([]); 
   };

@@ -1,18 +1,39 @@
 import React, { useState, useEffect } from 'react';
 import { StoreProfile } from '../types';
 import { CloudSun, Lock, Mail, ArrowRight, Sparkles, BarChart3, AlertCircle } from 'lucide-react';
+import { getApps, getApp } from 'firebase/app';
+import {
+  getAuth,
+  GoogleAuthProvider,
+  signInWithPopup,
+  signInWithRedirect,
+  getRedirectResult,
+  User
+} from 'firebase/auth';
 import { 
   loadStoreProfileFromFirebase, 
-  saveStoreProfileToFirebase,
-  signInWithGooglePopup,
-  signInWithGoogleRedirect,
-  checkGoogleRedirectResult,
-  emailToStoreId
+  saveStoreProfileToFirebase
 } from '../services/firebaseService';
 
 interface LoginViewProps {
   onLogin: (profile: StoreProfile) => void;
 }
+
+const emailToStoreId = (email: string): string => {
+  const cleaned = email.replace(/[^a-z0-9]/gi, '_').toLowerCase();
+  return cleaned.slice(0, 120) || 'default_store';
+};
+
+const getFirebaseAuth = () => {
+  const app = getApps().length > 0 ? getApp() : undefined;
+  return app ? getAuth(app) : getAuth();
+};
+
+const createGoogleProvider = () => {
+  const provider = new GoogleAuthProvider();
+  provider.setCustomParameters({ prompt: 'select_account' });
+  return provider;
+};
 
 const withTimeout = <T,>(promise: Promise<T>, ms: number, fallbackValue: T): Promise<T> => {
   return Promise.race([
@@ -31,12 +52,18 @@ const LoginView: React.FC<LoginViewProps> = ({ onLogin }) => {
   // Handle redirect result if browser fell back to redirect sign-in
   useEffect(() => {
     let mounted = true;
-    checkGoogleRedirectResult().then((user) => {
-      if (mounted && user && user.email) {
-        setIsGoogleLoading(true);
-        processLogin(user.email, user.displayName || undefined);
-      }
-    });
+    const auth = getFirebaseAuth();
+    getRedirectResult(auth)
+      .then((result) => {
+        const user: User | null = result?.user || null;
+        if (mounted && user && user.email) {
+          setIsGoogleLoading(true);
+          processLogin(user.email, user.displayName || undefined, user.uid);
+        }
+      })
+      .catch((err) => {
+        console.warn('[Firebase Auth] Redirect result error:', err);
+      });
     return () => { mounted = false; };
   }, []);
 
@@ -55,11 +82,15 @@ const LoginView: React.FC<LoginViewProps> = ({ onLogin }) => {
     setErrorMsg(null);
     setIsGoogleLoading(true);
 
+    const auth = getFirebaseAuth();
+    const provider = createGoogleProvider();
+
     try {
       // Must call signInWithPopup synchronously inside click handler to avoid desktop popup blockers
-      const user = await signInWithGooglePopup();
+      const result = await signInWithPopup(auth, provider);
+      const user = result.user;
       const userEmail = user.email || `${user.uid}@google.user`;
-      await processLogin(userEmail, user.displayName || undefined);
+      await processLogin(userEmail, user.displayName || undefined, user.uid);
     } catch (err: any) {
       console.error('[Google Login Error]', err);
       const code = err?.code || '';
@@ -67,7 +98,7 @@ const LoginView: React.FC<LoginViewProps> = ({ onLogin }) => {
       if (code === 'auth/popup-blocked') {
         // Fallback to redirect flow if popup is blocked by desktop/tablet browser
         try {
-          await signInWithGoogleRedirect();
+          await signInWithRedirect(auth, provider);
           return;
         } catch (redirectErr: any) {
           setErrorMsg('Popup was blocked by your browser. Please allow popups for this site or sign in with your email above.');
@@ -85,7 +116,7 @@ const LoginView: React.FC<LoginViewProps> = ({ onLogin }) => {
     }
   };
 
-  const processLogin = async (userEmail: string, displayName?: string) => {
+  const processLogin = async (userEmail: string, displayName?: string, uid?: string) => {
     setIsLoading(true);
     const storeSlug = emailToStoreId(userEmail);
 
@@ -99,6 +130,7 @@ const LoginView: React.FC<LoginViewProps> = ({ onLogin }) => {
 
       return {
         storeId: storeSlug,
+        ownerId: uid || storeSlug,
         ownerEmail: userEmail,
         name: storeName,
         location: isDemo ? 'Gangnam, Seoul' : 'Main Branch',
