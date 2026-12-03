@@ -43,6 +43,7 @@ export interface AppNotification {
 
 export interface StoreProfile {
   storeId?: string; // Consistent Firestore store slug across devices
+  ownerId?: string; // Optional Firebase UID
   ownerEmail?: string; // Authenticated account email
   name: string;
   location: string;

@@ -1,63 +1,144 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { StoreProfile } from '../types';
-import { CloudSun, Lock, Mail, ArrowRight, Sparkles, BarChart3 } from 'lucide-react';
+import { CloudSun, Lock, Mail, ArrowRight, Sparkles, BarChart3, AlertCircle } from 'lucide-react';
+import { 
+  loadStoreProfileFromFirebase, 
+  saveStoreProfileToFirebase,
+  signInWithGooglePopup,
+  signInWithGoogleRedirect,
+  checkGoogleRedirectResult,
+  emailToStoreId
+} from '../services/firebaseService';
 
 interface LoginViewProps {
   onLogin: (profile: StoreProfile) => void;
 }
 
+const withTimeout = <T,>(promise: Promise<T>, ms: number, fallbackValue: T): Promise<T> => {
+  return Promise.race([
+    promise,
+    new Promise<T>((resolve) => setTimeout(() => resolve(fallbackValue), ms))
+  ]);
+};
+
 const LoginView: React.FC<LoginViewProps> = ({ onLogin }) => {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [isLoading, setIsLoading] = useState(false);
+  const [isGoogleLoading, setIsGoogleLoading] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  // Handle redirect result if browser fell back to redirect sign-in
+  useEffect(() => {
+    let mounted = true;
+    checkGoogleRedirectResult().then((user) => {
+      if (mounted && user && user.email) {
+        setIsGoogleLoading(true);
+        processLogin(user.email, user.displayName || undefined);
+      }
+    });
+    return () => { mounted = false; };
+  }, []);
 
   const handleLogin = (e: React.FormEvent) => {
     e.preventDefault();
-    processLogin(email);
+    setErrorMsg(null);
+    if (!email.trim()) {
+      setErrorMsg('Please enter your store email address.');
+      return;
+    }
+    processLogin(email.trim());
   };
 
-  const handleGoogleLogin = () => {
-    // Simulate Google Login flow
-    processLogin('google-user');
-  };
+  const handleGoogleLogin = async () => {
+    if (isLoading || isGoogleLoading) return;
+    setErrorMsg(null);
+    setIsGoogleLoading(true);
 
-  const processLogin = (userEmail: string) => {
-    setIsLoading(true);
+    try {
+      // Must call signInWithPopup synchronously inside click handler to avoid desktop popup blockers
+      const user = await signInWithGooglePopup();
+      const userEmail = user.email || `${user.uid}@google.user`;
+      await processLogin(userEmail, user.displayName || undefined);
+    } catch (err: any) {
+      console.error('[Google Login Error]', err);
+      const code = err?.code || '';
 
-    // Simulate Network Request
-    setTimeout(() => {
-      let profile: StoreProfile;
-
-      // Simulation logic based on user
-      if (userEmail.includes('demo')) {
-        profile = {
-          name: 'Blue Bottle Demo',
-          location: 'Gangnam, Seoul',
-          currency: 'KRW',
-          taxRate: 10,
-          panNumber: '123-456-7890',
-          settlementAccount: 'KR-BANK-001',
-          logoIcon: 'coffee',
-          themeColor: 'bg-indigo-900'
-        };
+      if (code === 'auth/popup-blocked') {
+        // Fallback to redirect flow if popup is blocked by desktop/tablet browser
+        try {
+          await signInWithGoogleRedirect();
+          return;
+        } catch (redirectErr: any) {
+          setErrorMsg('Popup was blocked by your browser. Please allow popups for this site or sign in with your email above.');
+        }
+      } else if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+        setErrorMsg('Google sign-in window was closed before completing. Please try again.');
+      } else if (code === 'auth/unauthorized-domain') {
+        setErrorMsg(`Domain "${window.location.hostname}" is not yet authorized for Google Sign-In in Firebase Console. You can add it in Firebase Auth settings, or sign in with your store email above.`);
+      } else if (code === 'auth/operation-not-allowed') {
+        setErrorMsg('Google Sign-In provider is not enabled in Firebase Console. Please enable it or use email sign-in above.');
       } else {
-        // Default / Pico
-        profile = {
-          name: 'Pico Cafe',
-          location: 'Global Branch',
-          currency: 'USD',
-          taxRate: 8,
-          panNumber: '987-654-321',
-          settlementAccount: 'US-BANK-999',
-          logoIcon: 'cloud',
-          themeColor: 'bg-indigo-600'
-        };
+        setErrorMsg(err?.message || 'Unable to connect to Google Sign-In. Please try again or sign in with email.');
+      }
+      setIsGoogleLoading(false);
+    }
+  };
+
+  const processLogin = async (userEmail: string, displayName?: string) => {
+    setIsLoading(true);
+    const storeSlug = emailToStoreId(userEmail);
+
+    const buildDefaultProfile = (): StoreProfile => {
+      const isDemo = userEmail.includes('demo');
+      const storeName = isDemo
+        ? 'Blue Bottle Demo'
+        : displayName
+          ? `${displayName.split(' ')[0]}'s Cafe`
+          : 'Pico Cafe';
+
+      return {
+        storeId: storeSlug,
+        ownerEmail: userEmail,
+        name: storeName,
+        location: isDemo ? 'Gangnam, Seoul' : 'Main Branch',
+        currency: isDemo ? 'KRW' : 'USD',
+        taxRate: isDemo ? 10 : 13,
+        panNumber: isDemo ? '123-456-7890' : '987-654-321',
+        logoIcon: isDemo ? 'coffee' : 'cloud',
+        themeColor: isDemo ? 'bg-indigo-900' : 'bg-indigo-600',
+        subscriptionStatus: 'none',
+        subscriptionMonthsPaid: 0
+      };
+    };
+
+    try {
+      // Load store profile with a 4.5s timeout guard so slow/offline devices never hang
+      let profile = await withTimeout(
+        loadStoreProfileFromFirebase(userEmail),
+        4500,
+        null
+      );
+
+      if (!profile) {
+        profile = buildDefaultProfile();
+        // Sync new profile in background so login never stalls on offline/firewalled networks
+        saveStoreProfileToFirebase(profile).catch(err => {
+          console.warn('[Firebase Login] Background profile save deferred:', err);
+        });
       }
 
       onLogin(profile);
+    } catch (err) {
+      console.error('[Firebase Login] Error loading profile, using local fallback:', err);
+      onLogin(buildDefaultProfile());
+    } finally {
       setIsLoading(false);
-    }, 1500);
+      setIsGoogleLoading(false);
+    }
   };
+
+  const busy = isLoading || isGoogleLoading;
 
   return (
     <div className="min-h-screen flex items-center justify-center bg-gray-100 p-4">
@@ -105,10 +186,17 @@ const LoginView: React.FC<LoginViewProps> = ({ onLogin }) => {
 
         {/* Right Side - Login Form */}
         <div className="w-full md:w-1/2 p-8 md:p-12 flex flex-col justify-center bg-white">
-          <div className="mb-8">
+          <div className="mb-6">
             <h2 className="text-2xl md:text-3xl font-bold text-gray-900">Store Access</h2>
-            <p className="text-gray-500 mt-2">Log in to manage your business.</p>
+            <p className="text-gray-500 mt-2">Log in to manage your business across any device.</p>
           </div>
+
+          {errorMsg && (
+            <div className="mb-5 p-3.5 rounded-xl bg-red-50 border border-red-200 text-red-700 text-xs flex items-start gap-2.5">
+              <AlertCircle size={16} className="shrink-0 mt-0.5 text-red-500" />
+              <span className="leading-relaxed font-medium">{errorMsg}</span>
+            </div>
+          )}
 
           <form onSubmit={handleLogin} className="space-y-5">
             <div>
@@ -146,15 +234,15 @@ const LoginView: React.FC<LoginViewProps> = ({ onLogin }) => {
                  <input type="checkbox" className="rounded border-gray-300 text-indigo-600 focus:ring-indigo-500" />
                  Remember me
                </label>
-               <a href="#" className="text-indigo-600 font-bold hover:underline">Forgot password?</a>
+               <span className="text-xs text-gray-400">Any device sync</span>
             </div>
 
             <button 
               type="submit" 
-              disabled={isLoading}
-              className="w-full bg-indigo-600 hover:bg-indigo-700 text-white font-bold py-3.5 rounded-xl shadow-lg shadow-indigo-200 transition-all flex items-center justify-center gap-2 disabled:opacity-70 disabled:cursor-not-allowed transform active:scale-95"
+              disabled={busy}
+              className="w-full bg-indigo-600 hover:bg-indigo-700 text-white font-bold py-3.5 rounded-xl shadow-lg shadow-indigo-200 transition-all flex items-center justify-center gap-2 disabled:opacity-70 disabled:cursor-not-allowed transform active:scale-95 cursor-pointer"
             >
-              {isLoading ? (
+              {isLoading && !isGoogleLoading ? (
                 <div className="w-5 h-5 border-2 border-white border-t-transparent rounded-full animate-spin"></div>
               ) : (
                 <>Sign In <ArrowRight size={20} /></>
@@ -175,18 +263,32 @@ const LoginView: React.FC<LoginViewProps> = ({ onLogin }) => {
           <button 
             type="button"
             onClick={handleGoogleLogin}
-            disabled={isLoading}
-            className="w-full bg-white border border-gray-300 hover:bg-gray-50 text-gray-700 font-bold py-3.5 rounded-xl shadow-sm transition-all flex items-center justify-center gap-3 disabled:opacity-70 group"
+            disabled={busy}
+            className="w-full bg-white border border-gray-300 hover:bg-gray-50 text-gray-700 font-bold py-3.5 rounded-xl shadow-sm transition-all flex items-center justify-center gap-3 disabled:opacity-70 disabled:cursor-not-allowed group cursor-pointer"
           >
-            {/* Simple Google G Logo SVG */}
-            <svg className="w-5 h-5 group-hover:scale-110 transition-transform" viewBox="0 0 24 24">
-                <path d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z" fill="#4285F4"/>
-                <path d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z" fill="#34A853"/>
-                <path d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.07H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.93l2.85-2.22.81-.62z" fill="#FBBC05"/>
-                <path d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.07l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53z" fill="#EA4335"/>
-            </svg>
-            Google Account
+            {isGoogleLoading ? (
+              <>
+                <div className="w-5 h-5 border-2 border-indigo-600 border-t-transparent rounded-full animate-spin"></div>
+                <span>Connecting to Google...</span>
+              </>
+            ) : (
+              <>
+                {/* Google G Logo SVG */}
+                <svg className="w-5 h-5 group-hover:scale-110 transition-transform" viewBox="0 0 24 24">
+                    <path d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z" fill="#4285F4"/>
+                    <path d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z" fill="#34A853"/>
+                    <path d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.07H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.93l2.85-2.22.81-.62z" fill="#FBBC05"/>
+                    <path d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.07l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53z" fill="#EA4335"/>
+                </svg>
+                <span>Google Account</span>
+              </>
+            )}
           </button>
+
+          <div className="mt-10 text-center">
+            <p className="text-xs text-gray-400 font-medium uppercase tracking-widest">Developed & Maintained by</p>
+            <p className="text-sm text-gray-600 font-bold mt-1">Himpower Pvt. Ltd.</p>
+          </div>
         </div>
       </div>
     </div>

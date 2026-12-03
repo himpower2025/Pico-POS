@@ -1,6 +1,5 @@
 import React, { useState } from 'react';
 import { Table, MenuItem, OrderItem, StoreProfile, Order } from '../types';
-import ReceiptModal from './ReceiptModal';
 import { 
   Coffee, Utensils, CupSoda, Cake, ShoppingCart, User, 
   ChevronRight, Minus, Plus, Map, StickyNote, ChefHat, 
@@ -38,7 +37,6 @@ const PosView: React.FC<PosViewProps> = ({
   const [activeCategory, setActiveCategory] = useState<string>('all');
   const [noteInputId, setNoteInputId] = useState<string | null>(null); // Track which item is adding a note
   const [selectedFloor, setSelectedFloor] = useState<number>(1);
-  const [receiptOrder, setReceiptOrder] = useState<Order | null>(null);
   
   const floorCount = storeProfile.floorCount !== undefined ? storeProfile.floorCount : 3;
 
@@ -154,37 +152,25 @@ const PosView: React.FC<PosViewProps> = ({
 
   // 2. Direct Immediate Payment / Checkout
   const handlePayment = () => {
-  if (selectedTableId && currentOrder.length > 0) {
-    const activeOrder = orders.find(
-      o => o.tableId === selectedTableId && 
-      (o.status === 'pending' || o.status === 'cooking' || o.status === 'ready')
-    );
+    if (selectedTableId && currentOrder.length > 0) {
+      const activeOrder = orders.find(
+        o => o.tableId === selectedTableId && 
+        (o.status === 'pending' || o.status === 'cooking' || o.status === 'ready')
+      );
 
-    const orderId = activeOrder?.id || `ord_${Date.now()}`;
-
-    // 1. Firebase 저장 먼저 — 프린트 성공 여부와 무관하게 결제 완료
-    onPlaceOrder(
-      selectedTableId, 
-      currentOrder, 
-      orderTotal, 
-      'completed', 
-      orderId
-    );
-
-    // 2. 영수증 모달 열기 — 프린트는 여기서 선택적으로
-    setReceiptOrder({
-      id: orderId,
-      tableId: selectedTableId,
-      items: currentOrder,
-      total: orderTotal,
-      status: 'completed',
-      timestamp: new Date(),
-    });
-    
-    setCurrentOrder([]);
-    setSelectedTableId(null);
-  }
-};
+      // Charge & complete the transaction
+      onPlaceOrder(
+        selectedTableId, 
+        currentOrder, 
+        orderTotal, 
+        'completed', 
+        activeOrder?.id
+      );
+      
+      setCurrentOrder([]);
+      setSelectedTableId(null);
+    }
+  };
 
   // 3. Clear Table / Cancel active kitchen ticket
   const handleCancelActiveTicket = () => {
@@ -426,25 +412,21 @@ const PosView: React.FC<PosViewProps> = ({
                                      <ShoppingCart size={11} />
                                      Add Items
                                   </button>
-                                      <button
-                                        onClick={() => {
-                                        // 1. Firebase 저장
-                                            onPlaceOrder(t.id, order.items, order.total, 'completed', order.id);
-                                        // 2. 영수증 모달 열기
-                                            setReceiptOrder({
-                                              id: order.id,
-                                              tableId: t.id,
-                                              items: order.items,
-                                              total: order.total,
-                                              status: 'completed',
-                                              timestamp: new Date(),
-                                            });
-                                          }}
-                                        className="flex-1 bg-indigo-600 ..."
-                                      >
-                                        <Printer size={11} />
-                                          Pay & Print
-                                        </button>
+                                  <button
+                                    onClick={() => {
+                                      onPlaceOrder(
+                                        t.id, 
+                                        order.items, 
+                                        order.total, 
+                                        'completed', 
+                                        order.id
+                                      );
+                                    }}
+                                    className="flex-1 bg-indigo-600 hover:bg-indigo-700 text-white font-bold py-1.5 rounded-lg text-[10px] flex items-center justify-center gap-1 transition active:scale-95 shadow-sm border border-indigo-500"
+                                  >
+                                     <Printer size={11} />
+                                     Pay & Print
+                                  </button>
                                 </div>
                             </div>
                           );
@@ -640,29 +622,20 @@ const PosView: React.FC<PosViewProps> = ({
 
         <div className="p-4 md:p-6 bg-white border-t border-gray-100 space-y-3 md:space-y-4 shrink-0">
           <div className="space-y-1 md:space-y-2 text-sm md:text-base">
-  {(() => {
-    const taxRate = storeProfile.taxRate || 13;
-    const taxAmount = orderTotal * (taxRate / 100);
-    const subtotal = orderTotal - taxAmount;
-    return (
-      <>
-        <div className="flex justify-between text-gray-500">
-          <span>Subtotal</span>
-          <span>{formatCurrency(subtotal, storeProfile.currency)}</span>
-        </div>
-        <div className="flex justify-between text-gray-500">
-          <span>VAT ({taxRate}%)</span>
-          <span>{formatCurrency(taxAmount, storeProfile.currency)}</span>
-        </div>
-      </>
-    );
-  })()}
-  <div className="border-t border-dashed border-gray-200 my-2"></div>
-  <div className="flex justify-between text-xl md:text-2xl font-bold text-gray-900">
-    <span>Total</span>
-    <span>{formatCurrency(orderTotal, storeProfile.currency)}</span>
-  </div>
-</div>
+            <div className="flex justify-between text-gray-500">
+              <span>Subtotal</span>
+              <span>{formatCurrency(orderTotal * 0.87, storeProfile.currency)}</span>
+            </div>
+            <div className="flex justify-between text-gray-500">
+              <span>VAT ({storeProfile.taxRate || 13}%)</span>
+              <span>{formatCurrency(orderTotal * ((storeProfile.taxRate || 13) / 100), storeProfile.currency)}</span>
+            </div>
+            <div className="border-t border-dashed border-gray-200 my-2"></div>
+            <div className="flex justify-between text-xl md:text-2xl font-bold text-gray-900">
+              <span>Total</span>
+              <span>{formatCurrency(orderTotal, storeProfile.currency)}</span>
+            </div>
+          </div>
           
           <div className="grid grid-cols-2 gap-2">
             {/* Action 1: Send to Kitchen */}

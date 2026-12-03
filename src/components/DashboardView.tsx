@@ -17,25 +17,12 @@ interface OperationalExpense {
 
 interface DashboardViewProps {
   orders: Order[];
-  summaries: any[];
-  onLoadOlderOrders: () => void;
-  hasMoreOrders: boolean;
-  isLoadingMoreOrders?: boolean;
   onUpdateOrders: (orders: Order[]) => void;
   menu: MenuItem[];
   storeProfile: StoreProfile;
 }
 
-const DashboardView: React.FC<DashboardViewProps> = ({
-  orders,
-  summaries,
-  onLoadOlderOrders,
-  hasMoreOrders,
-  isLoadingMoreOrders,
-  onUpdateOrders,
-  menu,
-  storeProfile
-}) => {
+const DashboardView: React.FC<DashboardViewProps> = ({ orders, onUpdateOrders, menu, storeProfile }) => {
   const [analysis, setAnalysis] = useState<string | null>(null);
   const [forecast, setForecast] = useState<any[]>([]);
   const [isAnalyzing, setIsAnalyzing] = useState(false);
@@ -66,8 +53,11 @@ const DashboardView: React.FC<DashboardViewProps> = ({
   const [expenses, setExpenses] = useState<OperationalExpense[]>(() => {
     try {
       const saved = localStorage.getItem('pico_operating_expenses');
-      return saved ? JSON.parse(saved) : [];
-    
+      return saved ? JSON.parse(saved) : [
+        { id: 'exp-1', description: 'Monthly Shop Rent', amount: 350, date: new Date().toISOString().split('T')[0], category: 'Rent' },
+        { id: 'exp-2', description: 'Electricity & Water Utilities', amount: 80, date: new Date().toISOString().split('T')[0], category: 'Utilities' },
+        { id: 'exp-3', description: 'Store Marketing Flyers', amount: 45, date: new Date().toISOString().split('T')[0], category: 'Marketing' }
+      ];
     } catch (e) {
       return [];
     }
@@ -124,18 +114,21 @@ const DashboardView: React.FC<DashboardViewProps> = ({
     });
   };
 
-  // Calculate stats from the daily_summaries aggregate documents (a handful
-  // of reads — one per day the store has operated) rather than iterating
-  // every order the client happens to have loaded. This keeps "Total
-  // Revenue" etc. accurate as true all-time totals even though `orders`
-  // itself is now capped to a recent window for the transaction list.
+  // Calculate real-time stats including custom operational expenses
   const stats = useMemo(() => {
-    const revenue = summaries.reduce((sum, s) => sum + (s.revenue || 0), 0);
-    // summary.profit is revenue minus ingredient cost only (no operating
-    // expenses baked in), so ingredient cost can be recovered directly.
-    const summaryProfit = summaries.reduce((sum, s) => sum + (s.profit || 0), 0);
-    const count = summaries.reduce((sum, s) => sum + (s.orderCount || 0), 0);
-    const ingredientCost = revenue - summaryProfit;
+    let revenue = 0;
+    let ingredientCost = 0;
+    // Filter out refunded orders from stats
+    const validOrders = orders.filter(o => o.status === 'completed');
+    
+    validOrders.forEach(order => {
+      revenue += order.total;
+      order.items.forEach(item => {
+        const menuItem = menu.find(m => m.id === item.id);
+        const itemCost = menuItem ? menuItem.cost : 0;
+        ingredientCost += itemCost * item.quantity;
+      });
+    });
 
     const customExpensesSum = expenses.reduce((sum, exp) => sum + exp.amount, 0);
     const totalCost = ingredientCost + customExpensesSum;
@@ -146,49 +139,33 @@ const DashboardView: React.FC<DashboardViewProps> = ({
       customExpensesSum,
       cost: totalCost,
       profit: revenue - totalCost,
-      count,
-      avgValue: count > 0 ? Math.floor(revenue / count) : 0
+      count: validOrders.length,
+      avgValue: validOrders.length > 0 ? Math.floor(revenue / validOrders.length) : 0
     };
-  }, [summaries, expenses]);
+  }, [orders, menu, expenses]);
 
-  // Real data from Firebase daily_summaries
-const chartData = useMemo(() => {
-  if (timeRange === 'day') {
-    // 오늘 날짜 기준 summaries에서 시간대별 분리가 불가능하므로 오늘 합계 1개 표시
-    const today = new Date().toISOString().split('T')[0];
-    const todaySummary = summaries.find(s => s.id === today || s.date === today);
-    return todaySummary
-      ? [{ name: 'Today', sales: todaySummary.revenue || 0, profit: todaySummary.profit || 0 }]
-      : [];
-  } else if (timeRange === 'month') {
-    // 이번 달 날짜별
-    const thisMonth = new Date().toISOString().slice(0, 7); // "2026-10"
-    return summaries
-      .filter(s => (s.id || s.date || '').startsWith(thisMonth))
-      .sort((a, b) => (a.id || a.date || '').localeCompare(b.id || b.date || ''))
-      .map(s => ({
-        name: (s.id || s.date || '').slice(8), // "15" (일자만)
-        sales: s.revenue || 0,
-        profit: s.profit || 0
+  // Mock data generation
+  const chartData = useMemo(() => {
+    if (timeRange === 'day') {
+      return Array.from({ length: 12 }, (_, i) => ({
+        name: `${i + 10}:00`,
+        sales: Math.floor(Math.random() * 20000) + 5000,
+        profit: Math.floor(Math.random() * 10000) + 2000
       }));
-  } else {
-    // 연간: 월별 집계
-    const thisYear = new Date().getFullYear().toString();
-    const byMonth: Record<string, { sales: number; profit: number }> = {};
-    summaries
-      .filter(s => (s.id || s.date || '').startsWith(thisYear))
-      .forEach(s => {
-        const month = (s.id || s.date || '').slice(5, 7); // "10"
-        if (!byMonth[month]) byMonth[month] = { sales: 0, profit: 0 };
-        byMonth[month].sales += s.revenue || 0;
-        byMonth[month].profit += s.profit || 0;
-      });
-    const monthNames = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
-    return Object.entries(byMonth)
-      .sort(([a], [b]) => a.localeCompare(b))
-      .map(([m, v]) => ({ name: monthNames[parseInt(m) - 1], ...v }));
-  }
-}, [timeRange, summaries]);
+    } else if (timeRange === 'month') {
+        return Array.from({ length: 30 }, (_, i) => ({
+            name: `${i + 1}`,
+            sales: Math.floor(Math.random() * 100000) + 30000,
+            profit: Math.floor(Math.random() * 50000) + 10000
+        }));
+    } else {
+        return ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'].map(m => ({
+            name: m,
+            sales: Math.floor(Math.random() * 500000) + 100000,
+            profit: Math.floor(Math.random() * 200000) + 50000
+        }));
+    }
+  }, [timeRange]);
 
   const handleRunAnalysis = async () => {
     if (aiCredits <= 0) {
@@ -487,7 +464,7 @@ const chartData = useMemo(() => {
             <div className="bg-white rounded-2xl shadow-sm border border-gray-100 overflow-hidden animate-in slide-in-from-bottom-4 duration-500">
                  <div className="p-6 border-b border-gray-100 flex justify-between items-center">
                     <h3 className="text-lg font-bold text-gray-800">Transaction History</h3>
-                    <div className="text-sm text-gray-500">{orders.length} loaded</div>
+                    <div className="text-sm text-gray-500">Total: {orders.length} records</div>
                  </div>
                  <div className="overflow-x-auto">
                     <table className="w-full text-left">
@@ -549,17 +526,6 @@ const chartData = useMemo(() => {
                         </tbody>
                     </table>
                  </div>
-                 {hasMoreOrders && (
-                   <div className="p-4 border-t border-gray-100 flex justify-center">
-                     <button
-                       onClick={onLoadOlderOrders}
-                       disabled={isLoadingMoreOrders}
-                       className="px-5 py-2.5 rounded-xl text-sm font-bold text-gray-600 bg-gray-50 hover:bg-gray-100 border border-gray-200 transition disabled:opacity-60"
-                     >
-                       {isLoadingMoreOrders ? 'Loading...' : 'Load older transactions'}
-                     </button>
-                   </div>
-                 )}
             </div>
         )}
 
