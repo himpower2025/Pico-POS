@@ -44,19 +44,6 @@ const SettingsView: React.FC<SettingsViewProps> = ({
     }
     return 'C$';
   });
-  const [customCurrencyRate, setCustomCurrencyRate] = useState(() => {
-    if (isPresetCurrency) return 1.35;
-    try {
-      const saved = localStorage.getItem('pico_custom_currencies');
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        if (parsed[storeProfile.currency]) return parsed[storeProfile.currency].rate;
-      }
-    } catch (e) {
-      // ignore
-    }
-    return 1.35;
-  });
   const [customCurrencyDecimals, setCustomCurrencyDecimals] = useState<number>(() => {
     if (isPresetCurrency) return 2;
     try {
@@ -213,9 +200,9 @@ const SettingsView: React.FC<SettingsViewProps> = ({
       return;
     }
 
-    // Convert user's local currency input into internal USD base
-    const basePrice = localPrice / currencyConfig.rate;
-    const baseCost = localCost / currencyConfig.rate;
+    // Store prices directly in the store's active currency (no USD rate conversion)
+    const directPrice = currencyConfig.decimals === 0 ? Math.round(localPrice) : Number(localPrice.toFixed(currencyConfig.decimals));
+    const directCost = currencyConfig.decimals === 0 ? Math.round(localCost) : Number(localCost.toFixed(currencyConfig.decimals));
     const safeStock = isNaN(parsedStock) ? 0 : Math.max(0, parsedStock);
 
     if (editingItem.id) {
@@ -224,8 +211,8 @@ const SettingsView: React.FC<SettingsViewProps> = ({
             ...item,
             name: trimmedName,
             category: formCategory,
-            price: basePrice,
-            cost: baseCost,
+            price: directPrice,
+            cost: directCost,
             stock: safeStock,
             image: formImage || item.image || 'https://images.unsplash.com/photo-1551024709-8f23befc6f87?auto=format&fit=crop&w=600&q=80'
         } : item));
@@ -235,8 +222,8 @@ const SettingsView: React.FC<SettingsViewProps> = ({
             id: crypto.randomUUID(),
             name: trimmedName,
             category: formCategory,
-            price: basePrice,
-            cost: baseCost,
+            price: directPrice,
+            cost: directCost,
             stock: safeStock,
             color: 'bg-indigo-100',
             image: formImage || 'https://images.unsplash.com/photo-1551024709-8f23befc6f87?auto=format&fit=crop&w=600&q=80'
@@ -469,7 +456,7 @@ const SettingsView: React.FC<SettingsViewProps> = ({
                                   const val = e.target.value;
                                   if (val === 'CUSTOM') {
                                     const code = customCurrencyCode || 'CUSTOM';
-                                    handleSaveCustomCurrency(code, customCurrencySymbol || '$', customCurrencyRate, customCurrencyDecimals);
+                                    handleSaveCustomCurrency(code, customCurrencySymbol || '$', 1.0, customCurrencyDecimals);
                                   } else {
                                     onUpdateProfile({...storeProfile, currency: val});
                                   }
@@ -502,7 +489,7 @@ const SettingsView: React.FC<SettingsViewProps> = ({
                               <h4 className="text-sm font-black text-indigo-900">Custom Currency Settings</h4>
                               <span className="text-[10px] bg-indigo-100 text-indigo-700 px-2 py-0.5 rounded-full font-bold">Active: {storeProfile.currency}</span>
                             </div>
-                            <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+                            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                               <div>
                                 <label className="block text-xs font-bold text-gray-500 uppercase tracking-wider mb-1.5">Currency Code</label>
                                 <input 
@@ -512,7 +499,7 @@ const SettingsView: React.FC<SettingsViewProps> = ({
                                   onChange={(e) => {
                                     const code = e.target.value.toUpperCase().slice(0, 8);
                                     setCustomCurrencyCode(code);
-                                    handleSaveCustomCurrency(code, customCurrencySymbol, customCurrencyRate, customCurrencyDecimals);
+                                    handleSaveCustomCurrency(code, customCurrencySymbol, 1.0, customCurrencyDecimals);
                                   }}
                                   className="w-full px-3 py-2.5 text-sm rounded-lg border border-gray-200 bg-white font-mono focus:ring-2 focus:ring-indigo-500 outline-none"
                                 />
@@ -526,24 +513,9 @@ const SettingsView: React.FC<SettingsViewProps> = ({
                                   onChange={(e) => {
                                     const sym = e.target.value;
                                     setCustomCurrencySymbol(sym);
-                                    handleSaveCustomCurrency(customCurrencyCode, sym, customCurrencyRate, customCurrencyDecimals);
+                                    handleSaveCustomCurrency(customCurrencyCode, sym, 1.0, customCurrencyDecimals);
                                   }}
                                   className="w-full px-3 py-2.5 text-sm rounded-lg border border-gray-200 bg-white focus:ring-2 focus:ring-indigo-500 outline-none"
-                                />
-                              </div>
-                              <div>
-                                <label className="block text-xs font-bold text-gray-500 uppercase tracking-wider mb-1.5">Exchange Rate (vs 1 USD)</label>
-                                <input 
-                                  type="number"
-                                  step="0.0001"
-                                  placeholder="e.g. 1.35"
-                                  value={customCurrencyRate}
-                                  onChange={(e) => {
-                                    const rate = Number(e.target.value) || 1.0;
-                                    setCustomCurrencyRate(rate);
-                                    handleSaveCustomCurrency(customCurrencyCode, customCurrencySymbol, rate, customCurrencyDecimals);
-                                  }}
-                                  className="w-full px-3 py-2.5 text-sm rounded-lg border border-gray-200 bg-white font-mono focus:ring-2 focus:ring-indigo-500 outline-none"
                                 />
                               </div>
                               <div>
@@ -553,17 +525,17 @@ const SettingsView: React.FC<SettingsViewProps> = ({
                                   onChange={(e) => {
                                     const dec = Number(e.target.value);
                                     setCustomCurrencyDecimals(dec);
-                                    handleSaveCustomCurrency(customCurrencyCode, customCurrencySymbol, customCurrencyRate, dec);
+                                    handleSaveCustomCurrency(customCurrencyCode, customCurrencySymbol, 1.0, dec);
                                   }}
                                   className="w-full px-3 py-2.5 text-sm rounded-lg border border-gray-200 bg-white focus:ring-2 focus:ring-indigo-500 outline-none"
                                 >
-                                  <option value={0}>0 (No decimals - e.g. ₩)</option>
+                                  <option value={0}>0 (No decimals - e.g. ₩, Rs.)</option>
                                   <option value={2}>2 (Two decimals - e.g. $)</option>
                                 </select>
                               </div>
                             </div>
                             <p className="text-xs text-indigo-700/80 leading-relaxed">
-                              Configure any global currency! The exchange rate converts base values, and the symbol is rendered across the POS layout, receipt headers, and history grids.
+                              Configure any global currency! All menu prices, orders, and receipts are entered and displayed directly in your active currency without exchange rate conversion.
                             </p>
                           </div>
                         )}

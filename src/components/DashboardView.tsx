@@ -10,7 +10,7 @@ import { ConfirmModal } from './ConfirmModal';
 interface OperationalExpense {
   id: string;
   description: string;
-  amount: number; // in USD (base)
+  amount: number; // in store currency
   date: string;
   category: 'Rent' | 'Salary' | 'Utilities' | 'Ingredients' | 'Marketing' | 'Other';
 }
@@ -83,13 +83,13 @@ const DashboardView: React.FC<DashboardViewProps> = ({ orders, onUpdateOrders, m
       return;
     }
 
-    // Convert local input currency amount to USD base
-    const baseAmount = localAmount / currencyConfig.rate;
+    // Store amount directly in store's selected currency
+    const directAmount = currencyConfig.decimals === 0 ? Math.round(localAmount) : Number(localAmount.toFixed(currencyConfig.decimals));
 
     const newExpense: OperationalExpense = {
       id: `exp-${Date.now()}`,
       description: newExpDesc.trim(),
-      amount: baseAmount,
+      amount: directAmount,
       date: newExpDate,
       category: newExpCategory
     };
