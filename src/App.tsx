@@ -179,6 +179,32 @@ const App: React.FC = () => {
       return;
     }
 
+    const normalizedEmail = storeProfile.ownerEmail?.trim().toLowerCase() || '';
+    const isSubscribedAccount =
+      normalizedEmail === 'happytreebookcafe@gmail.com' ||
+      storeProfile.storeId === 'happytreebookcafe_gmail_com';
+
+    if (isSubscribedAccount && (!storeProfile.subscriptionStatus || storeProfile.subscriptionStatus === 'none')) {
+      const now = new Date();
+      const nextBilling = new Date(now);
+      nextBilling.setMonth(now.getMonth() + 1);
+      const upgradedProfile: StoreProfile = {
+        ...storeProfile,
+        subscriptionStatus: 'monthly',
+        subscriptionMonthsPaid: Math.max(1, storeProfile.subscriptionMonthsPaid || 0),
+        subscriptionStartDate: storeProfile.subscriptionStartDate || now.toLocaleDateString(),
+        subscriptionNextBillingDate: storeProfile.subscriptionNextBillingDate || nextBilling.toLocaleDateString()
+      };
+      try {
+        localStorage.setItem('pico_active_store_profile', JSON.stringify(upgradedProfile));
+      } catch {}
+      saveStoreProfileToFirebase(upgradedProfile).catch(err => {
+        console.warn('[Subscription Sync] Deferred profile upgrade save:', err);
+      });
+      setStoreProfile(upgradedProfile);
+      return;
+    }
+
     if (hasLoadedRef.current) return;
     hasLoadedRef.current = true;
 
@@ -736,7 +762,7 @@ const App: React.FC = () => {
                       <button
                         onClick={(e) => deleteNotification(notif.id, e)}
                         className="text-gray-300 hover:text-red-500 self-center p-1.5 rounded-lg hover:bg-gray-100 transition shrink-0"
-                        title="삭제"
+                        title="Delete"
                       >
                         <X size={12} />
                       </button>

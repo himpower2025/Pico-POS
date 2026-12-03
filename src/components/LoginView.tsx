@@ -19,9 +19,19 @@ interface LoginViewProps {
   onLogin: (profile: StoreProfile) => void;
 }
 
+const ACTIVE_SUBSCRIBER_EMAILS = ['happytreebookcafe@gmail.com'];
+
 const emailToStoreId = (email: string): string => {
   const cleaned = email.replace(/[^a-z0-9]/gi, '_').toLowerCase();
   return cleaned.slice(0, 120) || 'default_store';
+};
+
+const isActiveSubscriberEmail = (email?: string, storeId?: string): boolean => {
+  const normalizedEmail = email?.trim().toLowerCase() || '';
+  return (
+    ACTIVE_SUBSCRIBER_EMAILS.includes(normalizedEmail) ||
+    storeId === 'happytreebookcafe_gmail_com'
+  );
 };
 
 const getFirebaseAuth = () => {
@@ -119,6 +129,7 @@ const LoginView: React.FC<LoginViewProps> = ({ onLogin }) => {
   const processLogin = async (userEmail: string, displayName?: string, uid?: string) => {
     setIsLoading(true);
     const storeSlug = emailToStoreId(userEmail);
+    const isSubscribed = isActiveSubscriberEmail(userEmail, storeSlug);
 
     const buildDefaultProfile = (): StoreProfile => {
       const isDemo = userEmail.includes('demo');
@@ -127,6 +138,10 @@ const LoginView: React.FC<LoginViewProps> = ({ onLogin }) => {
         : displayName
           ? `${displayName.split(' ')[0]}'s Cafe`
           : 'Pico Cafe';
+
+      const now = new Date();
+      const nextBilling = new Date(now);
+      nextBilling.setMonth(now.getMonth() + 1);
 
       return {
         storeId: storeSlug,
@@ -139,8 +154,14 @@ const LoginView: React.FC<LoginViewProps> = ({ onLogin }) => {
         panNumber: isDemo ? '123-456-7890' : '987-654-321',
         logoIcon: isDemo ? 'coffee' : 'cloud',
         themeColor: isDemo ? 'bg-indigo-900' : 'bg-indigo-600',
-        subscriptionStatus: 'none',
-        subscriptionMonthsPaid: 0
+        subscriptionStatus: isSubscribed ? 'monthly' : 'none',
+        subscriptionMonthsPaid: isSubscribed ? 1 : 0,
+        ...(isSubscribed
+          ? {
+              subscriptionStartDate: now.toLocaleDateString(),
+              subscriptionNextBillingDate: nextBilling.toLocaleDateString()
+            }
+          : {})
       };
     };
 
@@ -157,6 +178,20 @@ const LoginView: React.FC<LoginViewProps> = ({ onLogin }) => {
         // Sync new profile in background so login never stalls on offline/firewalled networks
         saveStoreProfileToFirebase(profile).catch(err => {
           console.warn('[Firebase Login] Background profile save deferred:', err);
+        });
+      } else if (isSubscribed && (!profile.subscriptionStatus || profile.subscriptionStatus === 'none')) {
+        const now = new Date();
+        const nextBilling = new Date(now);
+        nextBilling.setMonth(now.getMonth() + 1);
+        profile = {
+          ...profile,
+          subscriptionStatus: 'monthly',
+          subscriptionMonthsPaid: Math.max(1, profile.subscriptionMonthsPaid || 0),
+          subscriptionStartDate: profile.subscriptionStartDate || now.toLocaleDateString(),
+          subscriptionNextBillingDate: profile.subscriptionNextBillingDate || nextBilling.toLocaleDateString()
+        };
+        saveStoreProfileToFirebase(profile).catch(err => {
+          console.warn('[Firebase Login] Background subscription upgrade deferred:', err);
         });
       }
 
