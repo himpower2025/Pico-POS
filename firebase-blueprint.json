@@ -5,6 +5,14 @@
       "description": "Store profile definition including billing, subscription state, location, and metadata.",
       "type": "object",
       "properties": {
+        "storeId": {
+          "type": "string",
+          "description": "Consistent Firestore store identifier across devices"
+        },
+        "ownerEmail": {
+          "type": "string",
+          "description": "Authenticated account email"
+        },
         "name": {
           "type": "string",
           "description": "Name of the coffee shop or store"
@@ -24,10 +32,6 @@
         "panNumber": {
           "type": "string",
           "description": "Tax Registration Number or PAN"
-        },
-        "settlementAccount": {
-          "type": "string",
-          "description": "Connected payout wallet or account details"
         },
         "logoIcon": {
           "type": "string",

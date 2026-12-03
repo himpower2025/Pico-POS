@@ -1,11 +1,9 @@
 const CACHE_NAME = 'pico-pos-v2';
 const ASSETS = [
-  '/',
-  '/index.html',
   '/manifest.json',
   '/logo192.png',
   '/logo512.png',
-  '/public/logo.svg'
+  '/logo.svg'
 ];
 
 self.addEventListener('install', (e) => {
@@ -33,25 +31,36 @@ self.addEventListener('activate', (e) => {
 });
 
 self.addEventListener('fetch', (e) => {
-  // Only handle standard HTTP/HTTPS requests within our origin
-  if (!e.request.url.startsWith(self.location.origin)) {
+  // Only handle standard HTTP/HTTPS GET requests within our origin
+  if (!e.request.url.startsWith(self.location.origin) || e.request.method !== 'GET') {
     return;
   }
 
-  // Skip POST and other non-GET mutations
-  if (e.request.method !== 'GET') {
+  // Network-first for HTML/navigation requests so users always receive fresh app code
+  if (e.request.mode === 'navigate' || e.request.destination === 'document') {
+    e.respondWith(
+      fetch(e.request)
+        .then((networkResponse) => {
+          if (networkResponse && networkResponse.status === 200) {
+            const copy = networkResponse.clone();
+            caches.open(CACHE_NAME).then((cache) => cache.put(e.request, copy));
+          }
+          return networkResponse;
+        })
+        .catch(() => caches.match(e.request))
+    );
     return;
   }
 
+  // Cache-first with background refresh for static assets
   e.respondWith(
     caches.match(e.request).then((cachedResponse) => {
       if (cachedResponse) {
-        // Serve cache immediately, but refresh cache in the background
         fetch(e.request).then((networkResponse) => {
-          if (networkResponse.status === 200) {
+          if (networkResponse && networkResponse.status === 200) {
             caches.open(CACHE_NAME).then((cache) => cache.put(e.request, networkResponse));
           }
-        }).catch(() => {/* Ignore background offline network failures */});
+        }).catch(() => {});
         return cachedResponse;
       }
 
@@ -64,8 +73,6 @@ self.addEventListener('fetch', (e) => {
           cache.put(e.request, responseToCache);
         });
         return networkResponse;
-      }).catch(() => {
-        // Offline & uncached, let it fail gracefully
       });
     })
   );

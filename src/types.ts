@@ -42,12 +42,14 @@ export interface AppNotification {
 }
 
 export interface StoreProfile {
+  storeId?: string; // Consistent Firestore store slug across devices
+  ownerEmail?: string; // Authenticated account email
   name: string;
   location: string;
   currency: string;
   taxRate: number;
-  panNumber: string; // New: Tax Registration Number
-  settlementAccount: string; // New: Bank or Wallet ID for settlement
+  panNumber: string; // Tax Registration Number
+  settlementAccount?: string; // Deprecated optional field
   logoIcon: 'coffee' | 'mountain' | 'cloud'; // Simple icon selection for demo
   themeColor: string;
   subscriptionStatus?: 'none' | 'monthly' | 'annual' | 'owned';
@@ -55,7 +57,6 @@ export interface StoreProfile {
   subscriptionStartDate?: string;
   subscriptionNextBillingDate?: string;
   floorCount?: 1 | 2 | 3; // Number of floors in the store layout
-  ownerId: string; // Firebase Auth UID of the signed-in owner — the store's data partition key
 }
 
 export interface SalesData {
