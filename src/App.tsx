@@ -170,6 +170,32 @@ const App: React.FC = () => {
     loadCloudData();
   }, [storeProfile]);
 
+  // Flush any pending profile write when tab is hidden/closed (must stay above any early return per React Rules of Hooks)
+  useEffect(() => {
+    const flushPendingProfile = () => {
+      if (profileSaveTimerRef.current) {
+        clearTimeout(profileSaveTimerRef.current);
+        profileSaveTimerRef.current = null;
+      }
+      if (pendingProfileRef.current) {
+        const toSave = pendingProfileRef.current;
+        pendingProfileRef.current = null;
+        saveStoreProfileToFirebase(toSave).catch(err => {
+          console.error('Failed to flush profile to Firebase:', err);
+        });
+      }
+    };
+    const handleVisChange = () => {
+      if (document.visibilityState === 'hidden') flushPendingProfile();
+    };
+    window.addEventListener('beforeunload', flushPendingProfile);
+    document.addEventListener('visibilitychange', handleVisChange);
+    return () => {
+      window.removeEventListener('beforeunload', flushPendingProfile);
+      document.removeEventListener('visibilitychange', handleVisChange);
+    };
+  }, []);
+
   // If not logged in, show Login View
   if (!storeProfile) {
     return (
@@ -357,32 +383,6 @@ const App: React.FC = () => {
     }, 300);
   };
 
-  // Flush any pending profile write when tab is hidden/closed
-  useEffect(() => {
-    const flushPendingProfile = () => {
-      if (profileSaveTimerRef.current) {
-        clearTimeout(profileSaveTimerRef.current);
-        profileSaveTimerRef.current = null;
-      }
-      if (pendingProfileRef.current) {
-        const toSave = pendingProfileRef.current;
-        pendingProfileRef.current = null;
-        saveStoreProfileToFirebase(toSave).catch(err => {
-          console.error('Failed to flush profile to Firebase:', err);
-        });
-      }
-    };
-    const handleVisChange = () => {
-      if (document.visibilityState === 'hidden') flushPendingProfile();
-    };
-    window.addEventListener('beforeunload', flushPendingProfile);
-    document.addEventListener('visibilitychange', handleVisChange);
-    return () => {
-      window.removeEventListener('beforeunload', flushPendingProfile);
-      document.removeEventListener('visibilitychange', handleVisChange);
-    };
-  }, []);
-
   const handleUpdateMenu = async (newMenu: MenuItem[]) => {
     setMenu(newMenu);
     
@@ -439,7 +439,11 @@ const App: React.FC = () => {
     }
     setStoreProfile(null);
     setMenu([]);
-    setOrders([]); 
+    setOrders([]);
+    setTables(INITIAL_TABLES);
+    setLastOrder(null);
+    setShowNotifCenter(false);
+    setMode(AppMode.POS);
   };
 
   const renderContent = () => {

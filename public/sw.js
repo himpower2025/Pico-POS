@@ -1,4 +1,4 @@
-const CACHE_NAME = 'pico-pos-v4';
+const CACHE_NAME = 'pico-pos-v5';
 const ASSETS = [
   '/manifest.json',
   '/logo192.png',

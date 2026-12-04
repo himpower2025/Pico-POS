@@ -21,8 +21,6 @@ interface ReceiptModalProps {
 }
 
 const ReceiptModal: React.FC<ReceiptModalProps> = ({ order, onClose, storeProfile }) => {
-  if (!order) return null;
-
   const [printer, setPrinter] = useState<ConnectedPrinter | null>(activePrinterSession);
   const [isConnecting, setIsConnecting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -60,6 +58,8 @@ const ReceiptModal: React.FC<ReceiptModalProps> = ({ order, onClose, storeProfil
       activePrinterSession = null;
     }
   }, []);
+
+  if (!order) return null;
 
   const handlePrint = () => {
       window.print();
