@@ -1,13 +1,16 @@
 import { initializeApp } from 'firebase/app';
 import { 
+  Firestore,
   initializeFirestore, 
+  getFirestore,
   persistentLocalCache, 
   persistentMultipleTabManager,
   collection, 
   doc, 
-  getDoc, 
+  getDocFromCache,
   getDocFromServer,
   getDocs, 
+  getDocsFromCache,
   getDocsFromServer,
   setDoc, 
   updateDoc,
@@ -41,16 +44,77 @@ const firebaseConfig = {
   measurementId: (import.meta as any).env.VITE_FIREBASE_MEASUREMENT_ID || "",
 };
 
-// Initialize Firebase with persistent local offline cache enabled automatically
+// Initialize Firebase with persistent local offline cache & automatic long-polling fallback for desktop/VPN networks
 const app = initializeApp(firebaseConfig);
-export const db = initializeFirestore(app, {
-  localCache: persistentLocalCache({
-    tabManager: persistentMultipleTabManager()
-  })
-}, firebaseConfig.firestoreDatabaseId);
+let firestoreDb: Firestore;
+try {
+  firestoreDb = initializeFirestore(app, {
+    experimentalAutoDetectLongPolling: true,
+    localCache: persistentLocalCache({
+      tabManager: persistentMultipleTabManager()
+    })
+  }, firebaseConfig.firestoreDatabaseId);
+} catch (initErr) {
+  console.warn('[Firebase] Falling back to default Firestore initialization:', initErr);
+  firestoreDb = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+}
+export const db = firestoreDb;
 export const auth = getAuth(app);
 export const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });
+
+export enum OperationType {
+  CREATE = 'create',
+  UPDATE = 'update',
+  DELETE = 'delete',
+  LIST = 'list',
+  GET = 'get',
+  WRITE = 'write',
+}
+
+export interface FirestoreErrorInfo {
+  error: string;
+  operationType: OperationType;
+  path: string | null;
+  authInfo: {
+    userId?: string | null;
+    email?: string | null;
+    emailVerified?: boolean | null;
+    isAnonymous?: boolean | null;
+    tenantId?: string | null;
+    providerInfo?: {
+      providerId?: string | null;
+      email?: string | null;
+    }[];
+  };
+}
+
+export function handleFirestoreError(error: unknown, operationType: OperationType, path: string | null): never {
+  const errInfo: FirestoreErrorInfo = {
+    error: error instanceof Error ? error.message : String(error),
+    authInfo: {
+      userId: auth.currentUser?.uid,
+      email: auth.currentUser?.email,
+      emailVerified: auth.currentUser?.emailVerified,
+      isAnonymous: auth.currentUser?.isAnonymous,
+      tenantId: auth.currentUser?.tenantId,
+      providerInfo: auth.currentUser?.providerData?.map(provider => ({
+        providerId: provider.providerId,
+        email: provider.email,
+      })) || []
+    },
+    operationType,
+    path
+  };
+  console.error('Firestore Error: ', JSON.stringify(errInfo));
+  throw new Error(JSON.stringify(errInfo));
+}
+
+const isPermissionDeniedError = (err: unknown): boolean => {
+  const msg = err instanceof Error ? err.message : String(err);
+  const code = (err as any)?.code || '';
+  return code === 'permission-denied' || msg.includes('Missing or insufficient permissions');
+};
 
 // Legacy auto-seeded mock menu signatures to clean out if untouched by the user
 const LEGACY_MOCK_SIGNATURES: Record<string, { name: string; price: number; cost: number }> = {
@@ -86,6 +150,136 @@ const withServerTimeout = <T,>(promise: Promise<T>, ms = 3500): Promise<T> => {
       }
     );
   });
+};
+
+// ES2020-compatible Promise.any replacement
+const firstFulfilled = <T,>(promises: Promise<T>[]): Promise<T> => {
+  return new Promise<T>((resolve, reject) => {
+    let remaining = promises.length;
+    if (remaining === 0) {
+      reject(new Error('No promises provided'));
+      return;
+    }
+    let firstError: unknown = null;
+    promises.forEach((p) => {
+      p.then(resolve).catch((err) => {
+        if (firstError === null) firstError = err;
+        remaining -= 1;
+        if (remaining === 0) {
+          reject(firstError);
+        }
+      });
+    });
+  });
+};
+
+// Parse Firestore REST v1 typed field values into plain JS values
+const parseFirestoreRestValue = (val: any): any => {
+  if (!val || typeof val !== 'object') return undefined;
+  if ('nullValue' in val) return null;
+  if ('booleanValue' in val) return Boolean(val.booleanValue);
+  if ('integerValue' in val) return Number(val.integerValue);
+  if ('doubleValue' in val) return Number(val.doubleValue);
+  if ('stringValue' in val) return String(val.stringValue);
+  if ('timestampValue' in val) return String(val.timestampValue);
+  if ('arrayValue' in val) {
+    const arr = val.arrayValue?.values;
+    return Array.isArray(arr) ? arr.map(parseFirestoreRestValue) : [];
+  }
+  if ('mapValue' in val) {
+    return parseFirestoreRestFields(val.mapValue?.fields);
+  }
+  return undefined;
+};
+
+const parseFirestoreRestFields = (fields?: Record<string, any>): Record<string, any> => {
+  const result: Record<string, any> = {};
+  if (!fields || typeof fields !== 'object') return result;
+  for (const [key, rawVal] of Object.entries(fields)) {
+    const parsed = parseFirestoreRestValue(rawVal);
+    if (parsed !== undefined) {
+      result[key] = parsed;
+    }
+  }
+  return result;
+};
+
+const getRestHeaders = async (): Promise<Record<string, string>> => {
+  const headers: Record<string, string> = {};
+  try {
+    if (auth.currentUser) {
+      const token = await withServerTimeout(auth.currentUser.getIdToken(), 1500);
+      if (token) headers['Authorization'] = `Bearer ${token}`;
+    }
+  } catch {}
+  return headers;
+};
+
+// Direct HTTPS REST read fallback (bypasses WebChannel & IndexedDB locks completely)
+const fetchFirestoreRestDoc = async (
+  docPath: string,
+  timeoutMs = 4000
+): Promise<{ exists: boolean; data: Record<string, any> | null }> => {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(firebaseConfig.projectId)}/databases/${encodeURIComponent(firebaseConfig.firestoreDatabaseId)}/documents/${docPath}?key=${encodeURIComponent(firebaseConfig.apiKey)}`;
+    const headers = await getRestHeaders();
+    const res = await fetch(url, { method: 'GET', headers, signal: controller.signal });
+    if (res.status === 404) {
+      return { exists: false, data: null };
+    }
+    if (!res.ok) {
+      throw new Error(`Firestore REST HTTP ${res.status}`);
+    }
+    const json = await res.json();
+    return {
+      exists: true,
+      data: parseFirestoreRestFields(json.fields)
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+};
+
+const fetchFirestoreRestCollection = async (
+  collectionPath: string,
+  timeoutMs = 4500
+): Promise<Array<{ id: string; data: Record<string, any> }>> => {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const headers = await getRestHeaders();
+    const docs: Array<{ id: string; data: Record<string, any> }> = [];
+    let pageToken = '';
+
+    do {
+      const tokenParam = pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : '';
+      const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(firebaseConfig.projectId)}/databases/${encodeURIComponent(firebaseConfig.firestoreDatabaseId)}/documents/${collectionPath}?pageSize=300&key=${encodeURIComponent(firebaseConfig.apiKey)}${tokenParam}`;
+      const res = await fetch(url, { method: 'GET', headers, signal: controller.signal });
+      if (res.status === 404) {
+        return [];
+      }
+      if (!res.ok) {
+        throw new Error(`Firestore REST HTTP ${res.status}`);
+      }
+      const json = await res.json();
+      if (Array.isArray(json.documents)) {
+        for (const docObj of json.documents) {
+          const nameParts = typeof docObj.name === 'string' ? docObj.name.split('/') : [];
+          const id = nameParts[nameParts.length - 1] || '';
+          if (id) {
+            docs.push({ id, data: parseFirestoreRestFields(docObj.fields) });
+          }
+        }
+      }
+      pageToken = json.nextPageToken || '';
+    } while (pageToken);
+
+    return docs;
+  } finally {
+    clearTimeout(timer);
+  }
 };
 
 // Startup Firestore connectivity validation
@@ -241,39 +435,63 @@ export const syncMenuWithCache = async (
   const cachedVersion = localStorage.getItem(localVerKey) || '';
 
   try {
-    // 2. Fetch server metadata timestamp from server first so cross-device edits are seen immediately
-    let metaSnap;
+    // 2. Fetch server metadata timestamp from server (SDK or REST fallback) so cross-device edits are seen immediately
+    let metaExists = false;
+    let serverVersion = '';
     try {
-      metaSnap = await withServerTimeout(getDocFromServer(metaDocRef), 3500);
+      const metaResult = await firstFulfilled([
+        withServerTimeout(getDocFromServer(metaDocRef), 3500).then((snap) => ({
+          exists: snap.exists(),
+          lastUpdated: snap.exists() ? (snap.data().lastUpdated || '') : ''
+        })),
+        fetchFirestoreRestDoc(`stores/${storeSlug}/metadata/menu_version`, 3500).then((res) => ({
+          exists: res.exists,
+          lastUpdated: res.exists && res.data ? (res.data.lastUpdated || '') : ''
+        }))
+      ]);
+      metaExists = metaResult.exists;
+      serverVersion = metaResult.lastUpdated;
     } catch {
-      metaSnap = await getDoc(metaDocRef);
+      const cacheMeta = await withServerTimeout(getDocFromCache(metaDocRef), 1500);
+      metaExists = cacheMeta.exists();
+      serverVersion = cacheMeta.exists() ? (cacheMeta.data().lastUpdated || '') : '';
     }
 
-    if (metaSnap.exists()) {
-      const serverVersion = metaSnap.data().lastUpdated || '';
-
+    if (metaExists) {
       // If version matches and we have a valid cache (even if empty), return it
       if (cachedVersion && cachedVersion === serverVersion && hasLocalCache) {
         console.log('[Firebase Cache] Menu is up to date. Loading from local storage.');
         return cachedMenu;
       }
 
-      // Version mismatch or cold device: fetch full menu from server
+      // Version mismatch or cold device: fetch full menu from server (SDK or REST fallback)
       console.log('[Firebase Cache] Fetching menu from Firestore server...');
-      let querySnap;
+      let rawDocs: Array<{ id: string; data: Record<string, any> }> = [];
       try {
-        querySnap = await withServerTimeout(getDocsFromServer(menuColRef), 4500);
+        rawDocs = await firstFulfilled([
+          withServerTimeout(getDocsFromServer(menuColRef), 4500).then((snap) => {
+            const items: Array<{ id: string; data: Record<string, any> }> = [];
+            snap.forEach((docSnap: QueryDocumentSnapshot) => {
+              items.push({ id: docSnap.id, data: docSnap.data() });
+            });
+            return items;
+          }),
+          fetchFirestoreRestCollection(`stores/${storeSlug}/menu`, 4500)
+        ]);
       } catch {
-        querySnap = await getDocs(menuColRef);
+        const cacheSnap = await withServerTimeout(getDocsFromCache(menuColRef), 1500);
+        cacheSnap.forEach((docSnap: QueryDocumentSnapshot) => {
+          rawDocs.push({ id: docSnap.id, data: docSnap.data() });
+        });
       }
 
       const serverMenu: MenuItem[] = [];
       const untouchedMockIds: string[] = [];
 
-      querySnap.forEach((docSnap: QueryDocumentSnapshot) => {
-        const item = { id: docSnap.id, ...docSnap.data() } as MenuItem;
+      rawDocs.forEach((entry) => {
+        const item = { id: entry.id, ...entry.data } as MenuItem;
         if (isUntouchedLegacyMockItem(item)) {
-          untouchedMockIds.push(docSnap.id);
+          untouchedMockIds.push(entry.id);
         } else {
           serverMenu.push(item);
         }
@@ -299,7 +517,7 @@ export const syncMenuWithCache = async (
     } else {
       // First-time setup: initialize empty menu version without seeding fake mock items
       const nowStr = new Date().toISOString();
-      await setDoc(metaDocRef, { lastUpdated: nowStr });
+      setDoc(metaDocRef, { lastUpdated: nowStr }).catch(() => {});
       localStorage.setItem(localCacheKey, JSON.stringify([]));
       localStorage.setItem(localVerKey, nowStr);
       return [];
@@ -482,21 +700,31 @@ export const getDetailedOrders = async (profile: StoreProfile): Promise<Order[]>
   const ordersColRef = collection(db, `stores/${storeSlug}/orders`);
   
   try {
-    let querySnap;
+    let rawDocs: Array<{ id: string; data: Record<string, any> }> = [];
     try {
-      querySnap = await withServerTimeout(getDocsFromServer(ordersColRef), 4500);
+      rawDocs = await firstFulfilled([
+        withServerTimeout(getDocsFromServer(ordersColRef), 4500).then((snap) => {
+          const items: Array<{ id: string; data: Record<string, any> }> = [];
+          snap.forEach((docSnap: QueryDocumentSnapshot) => {
+            items.push({ id: docSnap.id, data: docSnap.data() });
+          });
+          return items;
+        }),
+        fetchFirestoreRestCollection(`stores/${storeSlug}/orders`, 4500)
+      ]);
     } catch {
-      querySnap = await getDocs(ordersColRef);
+      const cacheSnap = await withServerTimeout(getDocsFromCache(ordersColRef), 1500);
+      cacheSnap.forEach((docSnap: QueryDocumentSnapshot) => {
+        rawDocs.push({ id: docSnap.id, data: docSnap.data() });
+      });
     }
-    const orders: Order[] = [];
-    querySnap.forEach((docSnap: QueryDocumentSnapshot) => {
-      const data = docSnap.data();
-      orders.push({
-        ...data,
-        id: docSnap.id,
-        timestamp: new Date(data.timestamp)
-      } as Order);
-    });
+
+    const orders: Order[] = rawDocs.map((entry) => ({
+      ...entry.data,
+      id: entry.id,
+      timestamp: new Date(entry.data.timestamp)
+    } as Order));
+
     // Sort by newest first
     return orders.sort((a, b) => b.timestamp.getTime() - a.timestamp.getTime());
   } catch (err) {
@@ -523,21 +751,35 @@ export const syncTablesWithFirebase = async (profile: StoreProfile, tables: any[
   } catch {}
 
   try {
-    let docSnap;
+    let docResult: { exists: boolean; tables: any[] | null };
     try {
-      docSnap = await withServerTimeout(getDocFromServer(tablesDocRef), 3500);
+      docResult = await firstFulfilled([
+        withServerTimeout(getDocFromServer(tablesDocRef), 3500).then((snap) => ({
+          exists: snap.exists(),
+          tables: snap.exists() ? (snap.data().tables || null) : null
+        })),
+        fetchFirestoreRestDoc(`stores/${storeSlug}/layout/tables`, 3500).then((res) => ({
+          exists: res.exists,
+          tables: res.exists && res.data ? (res.data.tables || null) : null
+        }))
+      ]);
     } catch {
-      docSnap = await getDoc(tablesDocRef);
+      const cacheSnap = await withServerTimeout(getDocFromCache(tablesDocRef), 1500);
+      docResult = {
+        exists: cacheSnap.exists(),
+        tables: cacheSnap.exists() ? (cacheSnap.data().tables || null) : null
+      };
     }
-    if (docSnap.exists()) {
-      const serverTables = docSnap.data().tables || tables;
+
+    if (docResult.exists) {
+      const serverTables = docResult.tables || tables;
       try {
         localStorage.setItem(localTablesKey, JSON.stringify(serverTables));
       } catch {}
       return serverTables;
     } else {
       const seedTables = cachedTables || tables;
-      await setDoc(tablesDocRef, { tables: seedTables });
+      setDoc(tablesDocRef, { tables: seedTables }).catch(() => {});
       try {
         localStorage.setItem(localTablesKey, JSON.stringify(seedTables));
       } catch {}
@@ -558,7 +800,14 @@ export const saveTablesToFirebase = async (profile: StoreProfile, tables: any[])
   try {
     localStorage.setItem(`pico_tables_cache_${storeSlug}`, JSON.stringify(tables));
   } catch {}
-  await setDoc(tablesDocRef, { tables });
+  try {
+    await setDoc(tablesDocRef, { tables });
+  } catch (err) {
+    if (isPermissionDeniedError(err)) {
+      handleFirestoreError(err, OperationType.WRITE, `stores/${storeSlug}/layout/tables`);
+    }
+    throw err;
+  }
 };
 
 /**
@@ -570,44 +819,81 @@ export const saveStoreProfileToFirebase = async (profile: StoreProfile) => {
   try {
     localStorage.setItem(`pico_store_profile_${storeSlug}`, JSON.stringify(profile));
   } catch {}
-  await setDoc(profileDocRef, profile, { merge: true });
+  try {
+    await setDoc(profileDocRef, profile, { merge: true });
+  } catch (err) {
+    if (isPermissionDeniedError(err)) {
+      handleFirestoreError(err, OperationType.WRITE, `stores/${storeSlug}/layout/profile`);
+    }
+    throw err;
+  }
 };
 
 /**
  * Load store profile from cloud if exists.
- * Fetches from server first so cross-device updates are never masked by stale IndexedDB cache.
- * Throws on hard failure instead of returning null so callers never mistake an offline error for a new user.
+ * Races Firestore SDK getDocFromServer against direct HTTPS REST fetch so WebChannel/VPN stalls never block login.
+ * Falls back strictly to local IndexedDB cache (getDocFromCache) rather than hanging on getDoc,
+ * and throws on total failure so callers never mistake an offline error for a new user.
  */
 export const loadStoreProfileFromFirebase = async (email: string): Promise<StoreProfile | null> => {
   const storeSlug = emailToStoreId(email);
+  const profilePath = `stores/${storeSlug}/layout/profile`;
   const profileDocRef = doc(db, `stores/${storeSlug}/layout`, 'profile');
 
-  let docSnap;
-  let serverReachable = true;
-  try {
-    docSnap = await withServerTimeout(getDocFromServer(profileDocRef), 3500);
-  } catch (serverErr) {
-    serverReachable = false;
-    // Offline or server timeout — try local Firestore IndexedDB cache
-    docSnap = await getDoc(profileDocRef);
-    if (!docSnap.exists()) {
-      // Throw so callers do NOT mistake a server timeout on a cold device for a brand-new user
-      throw serverErr;
-    }
-  }
-
-  if (docSnap.exists()) {
+  const sdkRead = async (): Promise<StoreProfile | null> => {
+    const docSnap = await withServerTimeout(getDocFromServer(profileDocRef), 4000);
+    if (!docSnap.exists()) return null;
     const data = docSnap.data() as StoreProfile;
-    const loaded: StoreProfile = {
+    return {
       ...data,
       storeId: data.storeId || storeSlug,
       ownerEmail: data.ownerEmail || email
     };
+  };
+
+  const restRead = async (): Promise<StoreProfile | null> => {
+    const res = await fetchFirestoreRestDoc(profilePath, 4000);
+    if (!res.exists || !res.data) return null;
+    const data = res.data as StoreProfile;
+    return {
+      ...data,
+      storeId: data.storeId || storeSlug,
+      ownerEmail: data.ownerEmail || email
+    };
+  };
+
+  let loaded: StoreProfile | null = null;
+  try {
+    loaded = await firstFulfilled([sdkRead(), restRead()]);
+  } catch (serverErr) {
+    if (isPermissionDeniedError(serverErr)) {
+      handleFirestoreError(serverErr, OperationType.GET, profilePath);
+    }
+
+    // Both server paths failed or timed out — check local IndexedDB cache ONLY (never re-hang on network)
+    try {
+      const cacheSnap = await withServerTimeout(getDocFromCache(profileDocRef), 1500);
+      if (cacheSnap.exists()) {
+        const data = cacheSnap.data() as StoreProfile;
+        loaded = {
+          ...data,
+          storeId: data.storeId || storeSlug,
+          ownerEmail: data.ownerEmail || email
+        };
+      } else {
+        throw serverErr;
+      }
+    } catch {
+      throw serverErr;
+    }
+  }
+
+  if (loaded) {
     try {
       localStorage.setItem(`pico_store_profile_${storeSlug}`, JSON.stringify(loaded));
     } catch {}
     return loaded;
   }
 
-  return serverReachable ? null : null;
+  return null;
 };

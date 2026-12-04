@@ -343,10 +343,10 @@ const LoginView: React.FC<LoginViewProps> = ({ onLogin }) => {
     };
 
     try {
-      // Wait up to 7s with a distinct timeout sentinel so slow connections NEVER look like a brand-new user
+      // Wait up to 9s with a distinct timeout sentinel so slow connections NEVER look like a brand-new user
       const result = await withTimeout<StoreProfile | null | '__TIMEOUT__'>(
         loadStoreProfileFromFirebase(userEmail),
-        7000,
+        9000,
         '__TIMEOUT__'
       );
 
@@ -358,7 +358,7 @@ const LoginView: React.FC<LoginViewProps> = ({ onLogin }) => {
           } catch {}
           onLogin(finalProfile);
         } else {
-          setErrorMsg('Connection timed out while loading your saved store settings. Please check your internet connection and try again.');
+          setErrorMsg('Connection timed out while loading your saved store settings. Please check your internet connection (or disable VPN/ad-blocker) and try again.');
         }
         return;
       }
@@ -411,7 +411,13 @@ const LoginView: React.FC<LoginViewProps> = ({ onLogin }) => {
         const { profile: finalProfile } = applySubscriberStatus(localBackup);
         onLogin(finalProfile);
       } else {
-        setErrorMsg('Unable to load your store settings from the cloud. Please check your internet connection and try again.');
+        const msg = err instanceof Error ? err.message : '';
+        const isTimeout = msg.includes('SERVER_READ_TIMEOUT') || (err as any)?.name === 'AbortError';
+        setErrorMsg(
+          isTimeout
+            ? 'Connection timed out while loading your saved store settings. Please check your internet connection (or disable VPN/ad-blocker) and try again.'
+            : 'Unable to load your store settings from the cloud. Please check your internet connection and try again.'
+        );
       }
     } finally {
       googleAttemptRef.current = false;
