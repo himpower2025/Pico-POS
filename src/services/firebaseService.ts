@@ -71,10 +71,27 @@ const isUntouchedLegacyMockItem = (item: MenuItem): boolean => {
   return item.name === sig.name && item.price === sig.price && item.cost === sig.cost;
 };
 
+// Helper to prevent server-first reads from stalling indefinitely on slow/offline networks
+const withServerTimeout = <T,>(promise: Promise<T>, ms = 3500): Promise<T> => {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('SERVER_READ_TIMEOUT')), ms);
+    promise.then(
+      (val) => {
+        clearTimeout(timer);
+        resolve(val);
+      },
+      (err) => {
+        clearTimeout(timer);
+        reject(err);
+      }
+    );
+  });
+};
+
 // Startup Firestore connectivity validation
 async function testConnection() {
   try {
-    await getDocFromServer(doc(db, 'test', 'connection'));
+    await withServerTimeout(getDocFromServer(doc(db, 'test', 'connection')), 3000);
   } catch (error) {
     if (error instanceof Error && error.message.includes('the client is offline')) {
       console.error("Please check your Firebase configuration.");
@@ -227,7 +244,7 @@ export const syncMenuWithCache = async (
     // 2. Fetch server metadata timestamp from server first so cross-device edits are seen immediately
     let metaSnap;
     try {
-      metaSnap = await getDocFromServer(metaDocRef);
+      metaSnap = await withServerTimeout(getDocFromServer(metaDocRef), 3500);
     } catch {
       metaSnap = await getDoc(metaDocRef);
     }
@@ -245,7 +262,7 @@ export const syncMenuWithCache = async (
       console.log('[Firebase Cache] Fetching menu from Firestore server...');
       let querySnap;
       try {
-        querySnap = await getDocsFromServer(menuColRef);
+        querySnap = await withServerTimeout(getDocsFromServer(menuColRef), 4500);
       } catch {
         querySnap = await getDocs(menuColRef);
       }
@@ -467,7 +484,7 @@ export const getDetailedOrders = async (profile: StoreProfile): Promise<Order[]>
   try {
     let querySnap;
     try {
-      querySnap = await getDocsFromServer(ordersColRef);
+      querySnap = await withServerTimeout(getDocsFromServer(ordersColRef), 4500);
     } catch {
       querySnap = await getDocs(ordersColRef);
     }
@@ -508,7 +525,7 @@ export const syncTablesWithFirebase = async (profile: StoreProfile, tables: any[
   try {
     let docSnap;
     try {
-      docSnap = await getDocFromServer(tablesDocRef);
+      docSnap = await withServerTimeout(getDocFromServer(tablesDocRef), 3500);
     } catch {
       docSnap = await getDoc(tablesDocRef);
     }
@@ -566,11 +583,17 @@ export const loadStoreProfileFromFirebase = async (email: string): Promise<Store
   const profileDocRef = doc(db, `stores/${storeSlug}/layout`, 'profile');
 
   let docSnap;
+  let serverReachable = true;
   try {
-    docSnap = await getDocFromServer(profileDocRef);
+    docSnap = await withServerTimeout(getDocFromServer(profileDocRef), 3500);
   } catch (serverErr) {
-    // Offline or server unreachable — try local Firestore IndexedDB cache
+    serverReachable = false;
+    // Offline or server timeout — try local Firestore IndexedDB cache
     docSnap = await getDoc(profileDocRef);
+    if (!docSnap.exists()) {
+      // Throw so callers do NOT mistake a server timeout on a cold device for a brand-new user
+      throw serverErr;
+    }
   }
 
   if (docSnap.exists()) {
@@ -586,5 +609,5 @@ export const loadStoreProfileFromFirebase = async (email: string): Promise<Store
     return loaded;
   }
 
-  return null;
+  return serverReachable ? null : null;
 };

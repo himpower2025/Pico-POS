@@ -59,22 +59,102 @@ const LoginView: React.FC<LoginViewProps> = ({ onLogin }) => {
   const [isGoogleLoading, setIsGoogleLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  // Handle redirect result if browser fell back to redirect sign-in
+  const googleAttemptRef = React.useRef(false);
+  const loginStartedRef = React.useRef(false);
+  const popupTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+  const mountedRef = React.useRef(true);
+
+  const clearPopupTimer = () => {
+    if (popupTimerRef.current) {
+      clearTimeout(popupTimerRef.current);
+      popupTimerRef.current = null;
+    }
+  };
+
+  const resetGoogleAttempt = () => {
+    clearPopupTimer();
+    googleAttemptRef.current = false;
+    loginStartedRef.current = false;
+    if (mountedRef.current) {
+      setIsGoogleLoading(false);
+    }
+  };
+
+  const completeGoogleUserLogin = async (user: User) => {
+    if (loginStartedRef.current || !mountedRef.current) return;
+    loginStartedRef.current = true;
+    clearPopupTimer();
+    googleAttemptRef.current = false;
+    const userEmail = user.email || `${user.uid}@google.user`;
+    await processLogin(userEmail, user.displayName || undefined, user.uid);
+  };
+
+  // Handle redirect result (with timeout) & active Google auth state recovery
   useEffect(() => {
-    let mounted = true;
+    mountedRef.current = true;
     const auth = getFirebaseAuth();
-    getRedirectResult(auth)
+
+    const unsubscribe = auth.onAuthStateChanged((firebaseUser) => {
+      if (
+        mountedRef.current &&
+        googleAttemptRef.current &&
+        !loginStartedRef.current &&
+        firebaseUser
+      ) {
+        completeGoogleUserLogin(firebaseUser);
+      }
+    });
+
+    const redirectPendingRaw = (() => {
+      try {
+        return sessionStorage.getItem('pico_google_redirect_pending');
+      } catch {
+        return null;
+      }
+    })();
+
+    const redirectIsRecent =
+      redirectPendingRaw !== null &&
+      Date.now() - Number(redirectPendingRaw) < 2 * 60 * 1000;
+
+    if (redirectIsRecent) {
+      setIsGoogleLoading(true);
+    }
+
+    withTimeout<Awaited<ReturnType<typeof getRedirectResult>> | null>(
+      getRedirectResult(auth),
+      4500,
+      null
+    )
       .then((result) => {
-        const user: User | null = result?.user || null;
-        if (mounted && user && user.email) {
+        try {
+          sessionStorage.removeItem('pico_google_redirect_pending');
+        } catch {}
+        if (!mountedRef.current) return;
+
+        const user: User | null = result?.user || (redirectIsRecent ? auth.currentUser : null);
+        if (user) {
           setIsGoogleLoading(true);
-          processLogin(user.email, user.displayName || undefined, user.uid);
+          completeGoogleUserLogin(user);
+        } else if (redirectIsRecent) {
+          setIsGoogleLoading(false);
         }
       })
       .catch((err) => {
+        try {
+          sessionStorage.removeItem('pico_google_redirect_pending');
+        } catch {}
         console.warn('[Firebase Auth] Redirect result error:', err);
+        if (mountedRef.current) {
+          setIsGoogleLoading(false);
+        }
       });
-    return () => { mounted = false; };
+
+    return () => {
+      mountedRef.current = false;
+      clearPopupTimer();
+      unsubscribe();
+    };
   }, []);
 
   const handleLogin = (e: React.FormEvent) => {
@@ -87,32 +167,96 @@ const LoginView: React.FC<LoginViewProps> = ({ onLogin }) => {
     processLogin(email.trim());
   };
 
+  const handleCancelGoogleLogin = () => {
+    resetGoogleAttempt();
+    setIsLoading(false);
+    setErrorMsg('Google sign-in was cancelled. You can try again anytime.');
+  };
+
   const handleGoogleLogin = async () => {
     if (isLoading || isGoogleLoading) return;
     setErrorMsg(null);
     setIsGoogleLoading(true);
+    googleAttemptRef.current = true;
+    loginStartedRef.current = false;
 
     const auth = getFirebaseAuth();
     const provider = createGoogleProvider();
 
     try {
-      // Must call signInWithPopup synchronously inside click handler to avoid desktop popup blockers
-      const result = await signInWithPopup(auth, provider);
-      const user = result.user;
-      const userEmail = user.email || `${user.uid}@google.user`;
-      await processLogin(userEmail, user.displayName || undefined, user.uid);
+      // Race signInWithPopup against a 25s timeout so desktop/PWA/iframe popup hangs never lock the UI
+      const popupPromise = signInWithPopup(auth, provider);
+      const timeoutPromise = new Promise<never>((_, reject) => {
+        popupTimerRef.current = setTimeout(() => {
+          reject({ code: 'auth/popup-timeout', message: 'Google sign-in timed out.' });
+        }, 25000);
+      });
+
+      const result = await Promise.race([popupPromise, timeoutPromise]);
+      clearPopupTimer();
+
+      if (!googleAttemptRef.current) {
+        // User manually cancelled while popup was open
+        return;
+      }
+
+      await completeGoogleUserLogin(result.user);
     } catch (err: any) {
+      clearPopupTimer();
+
+      // If user already cancelled manually, do not overwrite their state
+      if (!googleAttemptRef.current && !loginStartedRef.current) {
+        return;
+      }
+
+      // If auth actually succeeded in the background (e.g. COOP/popup race), proceed with login
+      if (auth.currentUser && !loginStartedRef.current) {
+        await completeGoogleUserLogin(auth.currentUser);
+        return;
+      }
+
       console.error('[Google Login Error]', err);
       const code = err?.code || '';
 
       if (code === 'auth/popup-blocked') {
-        // Fallback to redirect flow if popup is blocked by desktop/tablet browser
+        let inIframe = false;
         try {
+          inIframe = window.self !== window.top;
+        } catch {
+          inIframe = true;
+        }
+
+        if (inIframe) {
+          resetGoogleAttempt();
+          setErrorMsg('Popup was blocked inside the embedded preview. Please allow popups for this site or open the app in a new tab to sign in with Google.');
+          return;
+        }
+
+        try {
+          try {
+            sessionStorage.setItem('pico_google_redirect_pending', String(Date.now()));
+          } catch {}
+
+          // Fallback safety timer in case redirect does not navigate immediately
+          popupTimerRef.current = setTimeout(() => {
+            if (mountedRef.current && googleAttemptRef.current && !loginStartedRef.current) {
+              resetGoogleAttempt();
+              setErrorMsg('Browser blocked the Google sign-in redirect. Please allow popups for this site and try again.');
+            }
+          }, 3500);
+
           await signInWithRedirect(auth, provider);
           return;
         } catch (redirectErr: any) {
+          try {
+            sessionStorage.removeItem('pico_google_redirect_pending');
+          } catch {}
+          resetGoogleAttempt();
           setErrorMsg('Popup was blocked by your browser. Please allow popups for this site or sign in with your email above.');
+          return;
         }
+      } else if (code === 'auth/popup-timeout') {
+        setErrorMsg('Google sign-in window did not respond in time. Please make sure popups are allowed and try again.');
       } else if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
         setErrorMsg('Google sign-in window was closed before completing. Please try again.');
       } else if (code === 'auth/unauthorized-domain') {
@@ -122,7 +266,7 @@ const LoginView: React.FC<LoginViewProps> = ({ onLogin }) => {
       } else {
         setErrorMsg(err?.message || 'Unable to connect to Google Sign-In. Please try again or sign in with email.');
       }
-      setIsGoogleLoading(false);
+      resetGoogleAttempt();
     }
   };
 
@@ -199,10 +343,10 @@ const LoginView: React.FC<LoginViewProps> = ({ onLogin }) => {
     };
 
     try {
-      // Wait up to 10s with a distinct timeout sentinel so slow connections NEVER look like a brand-new user
+      // Wait up to 7s with a distinct timeout sentinel so slow connections NEVER look like a brand-new user
       const result = await withTimeout<StoreProfile | null | '__TIMEOUT__'>(
         loadStoreProfileFromFirebase(userEmail),
-        10000,
+        7000,
         '__TIMEOUT__'
       );
 
@@ -270,8 +414,13 @@ const LoginView: React.FC<LoginViewProps> = ({ onLogin }) => {
         setErrorMsg('Unable to load your store settings from the cloud. Please check your internet connection and try again.');
       }
     } finally {
-      setIsLoading(false);
-      setIsGoogleLoading(false);
+      googleAttemptRef.current = false;
+      loginStartedRef.current = false;
+      clearPopupTimer();
+      if (mountedRef.current) {
+        setIsLoading(false);
+        setIsGoogleLoading(false);
+      }
     }
   };
 
@@ -421,6 +570,16 @@ const LoginView: React.FC<LoginViewProps> = ({ onLogin }) => {
               </>
             )}
           </button>
+
+          {isGoogleLoading && (
+            <button
+              type="button"
+              onClick={handleCancelGoogleLogin}
+              className="w-full mt-2.5 text-xs font-semibold text-gray-500 hover:text-gray-700 py-1.5 transition cursor-pointer"
+            >
+              Cancel Google Sign-In
+            </button>
+          )}
 
           <div className="mt-10 text-center">
             <p className="text-xs text-gray-400 font-medium uppercase tracking-widest">Developed & Maintained by</p>
