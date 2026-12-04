@@ -188,8 +188,12 @@ export const buildEscPosPayload = (
   writeRaw(doubleSizeOff);
   writeRaw(boldOff);
 
-  writeText(cleanTextForThermalPrinter(storeProfile.location));
-  writeText(`PAN: ${storeProfile.panNumber || '123456789'}`);
+  if (storeProfile.location) {
+    writeText(cleanTextForThermalPrinter(storeProfile.location));
+  }
+  if (storeProfile.panNumber) {
+    writeText(`PAN: ${storeProfile.panNumber}`);
+  }
   writeDashedLine();
 
   // 3. Order details
@@ -233,8 +237,7 @@ export const buildEscPosPayload = (
 
   // 7. Footer
   writeRaw(alignCenter);
-  writeText('Namaste! Thank you for visiting.');
-  writeText('Wi-Fi: Guest / coffee123');
+  writeText('Thank you for visiting!');
   writeText(`ID: ${order.id}`);
   writeText('\n\n');
 

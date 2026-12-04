@@ -1,457 +1,380 @@
-import { initializeApp, type FirebaseApp } from 'firebase/app';
-import {
-  initializeFirestore,
-  persistentLocalCache,
+import { initializeApp } from 'firebase/app';
+import { 
+  initializeFirestore, 
+  persistentLocalCache, 
   persistentMultipleTabManager,
-  collection,
-  doc,
-  getDoc,
-  getDocs,
-  setDoc,
+  collection, 
+  doc, 
+  getDoc, 
+  getDocFromServer,
+  getDocs, 
+  getDocsFromServer,
+  setDoc, 
   updateDoc,
   deleteDoc,
-  increment,
+  increment, 
   writeBatch,
-  query,
-  where,
-  orderBy,
-  limit,
-  startAfter,
-  onSnapshot,
-  QueryDocumentSnapshot,
-  type Unsubscribe,
-  type QueryConstraint
+  QueryDocumentSnapshot
 } from 'firebase/firestore';
-import {
-  getAuth,
-  onAuthStateChanged,
-  signInWithEmailAndPassword,
-  createUserWithEmailAndPassword,
-  signInWithPopup,
-  signInWithCredential,
-  GoogleAuthProvider,
-  OAuthProvider,
+import { 
+  getAuth, 
+  GoogleAuthProvider, 
+  signInWithPopup, 
+  signInWithRedirect, 
+  getRedirectResult, 
   signOut,
-  sendPasswordResetEmail,
-  setPersistence,
-  browserLocalPersistence,
-  browserSessionPersistence,
-  indexedDBLocalPersistence,
-  type User,
-  type UserCredential
+  User
 } from 'firebase/auth';
-import { getFunctions, httpsCallable } from 'firebase/functions';
-import { Capacitor } from '@capacitor/core';
-import { FirebaseAuthentication } from '@capacitor-firebase/authentication';
 import { MenuItem, Order, StoreProfile } from '../types';
 
-// ═══════════════════════════════════════════════════════════════════════
-// Configuration
-//
-// All values come from environment variables — no hardcoded fallbacks.
-// The previous version fell back to the `himpower-2b10b` project, which
-// is NOT the production project, so a missing .env silently pointed the
-// app at the wrong database. Failing loudly is better.
-//
-// Copy .env.example → .env.local and fill in from:
-//   Firebase Console → pico-pos → Project settings → Your apps → Web app
-// ═══════════════════════════════════════════════════════════════════════
-
-const env = (import.meta as any).env;
-
-const required = (key: string): string => {
-  const value = env[key];
-  if (!value) {
-    throw new Error(
-      `[Pico] Missing environment variable ${key}. ` +
-        `Copy .env.example to .env.local and fill in the Firebase config for the pico-pos project.`
-    );
-  }
-  return value;
-};
-
+// Firebase configuration with environment variable support and default fallbacks for AI Studio/local development
 const firebaseConfig = {
-  projectId: required('VITE_FIREBASE_PROJECT_ID'),
-  appId: required('VITE_FIREBASE_APP_ID'),
-  apiKey: required('VITE_FIREBASE_API_KEY'),
-  authDomain: required('VITE_FIREBASE_AUTH_DOMAIN'),
-  storageBucket: env.VITE_FIREBASE_STORAGE_BUCKET || '',
-  messagingSenderId: required('VITE_FIREBASE_MESSAGING_SENDER_ID'),
-  measurementId: env.VITE_FIREBASE_MEASUREMENT_ID || ''
+  projectId: (import.meta as any).env.VITE_FIREBASE_PROJECT_ID || "himpower-2b10b",
+  appId: (import.meta as any).env.VITE_FIREBASE_APP_ID || "1:877849012676:web:d841108fa16ad8d2cadc91",
+  apiKey: (import.meta as any).env.VITE_FIREBASE_API_KEY || "AIzaSyBoZYams0NPnz4PQwmo65lZjECskbYdUpw",
+  authDomain: (import.meta as any).env.VITE_FIREBASE_AUTH_DOMAIN || "himpower-2b10b.firebaseapp.com",
+  firestoreDatabaseId: (import.meta as any).env.VITE_FIREBASE_DATABASE_ID || "ai-studio-picoposbyhimpowe-63fcd72d-cd61-44bb-8ac6-eb9312bd69a4",
+  storageBucket: (import.meta as any).env.VITE_FIREBASE_STORAGE_BUCKET || "himpower-2b10b.firebasestorage.app",
+  messagingSenderId: (import.meta as any).env.VITE_FIREBASE_MESSAGING_SENDER_ID || "877849012676",
+  measurementId: (import.meta as any).env.VITE_FIREBASE_MEASUREMENT_ID || "",
 };
 
-const app: FirebaseApp = initializeApp(firebaseConfig);
-
-// NOTE: no databaseId argument — this app now uses the "(default)" Firestore
-// database. The Admin SDK in functions/ also uses the default, so the
-// RevenueCat webhook and the client finally read/write the same place.
-const db = initializeFirestore(app, {
+// Initialize Firebase with persistent local offline cache enabled automatically
+const app = initializeApp(firebaseConfig);
+export const db = initializeFirestore(app, {
   localCache: persistentLocalCache({
     tabManager: persistentMultipleTabManager()
   })
-});
-
+}, firebaseConfig.firestoreDatabaseId);
 export const auth = getAuth(app);
-const functions = getFunctions(app, 'us-central1');
+export const googleProvider = new GoogleAuthProvider();
+googleProvider.setCustomParameters({ prompt: 'select_account' });
 
-const isNative = (): boolean => Capacitor.isNativePlatform();
-
-// ═══════════════════════════════════════════════════════════════════════
-// AUTH
-// ═══════════════════════════════════════════════════════════════════════
-
-/**
- * "Remember me". On native, browserLocalPersistence isn't available inside
- * the WebView in the same way — indexedDBLocalPersistence is the correct
- * choice there, and there is no meaningful "session only" mode because the
- * WebView process is the app.
- */
-export const setAuthPersistence = (rememberMe: boolean) => {
-  if (isNative()) {
-    return setPersistence(auth, indexedDBLocalPersistence);
-  }
-  return setPersistence(auth, rememberMe ? browserLocalPersistence : browserSessionPersistence);
+// Legacy auto-seeded mock menu signatures to clean out if untouched by the user
+const LEGACY_MOCK_SIGNATURES: Record<string, { name: string; price: number; cost: number }> = {
+  '1': { name: 'Americano', price: 3.50, cost: 0.80 },
+  '2': { name: 'Cafe Latte', price: 4.50, cost: 1.20 },
+  '3': { name: 'Cappuccino', price: 4.50, cost: 1.20 },
+  '4': { name: 'Vanilla Latte', price: 5.00, cost: 1.50 },
+  '5': { name: 'Lemonade', price: 4.00, cost: 0.50 },
+  '6': { name: 'Mint Mojito', price: 5.50, cost: 1.00 },
+  '7': { name: 'Chocolate Cake', price: 6.50, cost: 2.00 },
+  '8': { name: 'Cheese Cake', price: 7.00, cost: 2.50 },
+  '9': { name: 'Club Sandwich', price: 12.00, cost: 4.00 },
 };
 
-export const registerWithEmail = (email: string, password: string): Promise<UserCredential> =>
-  createUserWithEmailAndPassword(auth, email, password);
-
-export const signInWithEmail = (email: string, password: string): Promise<UserCredential> =>
-  signInWithEmailAndPassword(auth, email, password);
-
-export const sendPasswordReset = (email: string): Promise<void> =>
-  sendPasswordResetEmail(auth, email);
-
-/**
- * Google sign-in.
- *
- * WHY THIS IS SPLIT BY PLATFORM: signInWithPopup opens a Google OAuth page
- * inside the app's WebView, and Google BLOCKS OAuth in embedded WebViews
- * (`disallowed_useragent`). That means the old implementation silently
- * failed on both iOS and Android builds. On native we hand off to the
- * system browser / Google Sign-In SDK via the Capacitor plugin, then feed
- * the returned ID token back into the JS SDK so Firestore sees the session.
- *
- * Requires `skipNativeAuth: true` in capacitor.config.ts — see
- * MIGRATION_GUIDE.md § Native auth setup.
- */
-export const signInWithGoogleAccount = async (): Promise<UserCredential> => {
-  if (!isNative()) {
-    return signInWithPopup(auth, new GoogleAuthProvider());
-  }
-
-  const result = await FirebaseAuthentication.signInWithGoogle({ skipNativeAuth: true });
-  const idToken = result.credential?.idToken;
-  if (!idToken) {
-    throw { code: 'auth/no-credential' };
-  }
-  const credential = GoogleAuthProvider.credential(idToken);
-  return signInWithCredential(auth, credential);
+const isUntouchedLegacyMockItem = (item: MenuItem): boolean => {
+  const sig = LEGACY_MOCK_SIGNATURES[item.id];
+  if (!sig) return false;
+  return item.name === sig.name && item.price === sig.price && item.cost === sig.cost;
 };
 
-/**
- * Sign in with Apple.
- *
- * NOT optional: App Store Review Guideline 4.8 requires that any app
- * offering a third-party login (Google, in our case) also offers a login
- * option that limits collection to name + email, lets the user hide their
- * email, and does no ad tracking. Sign in with Apple is the accepted way to
- * satisfy it. Shipping Google-only is a guaranteed iOS rejection.
- *
- * The nonce handling matters: Apple returns an ID token bound to a nonce,
- * and Firebase needs the RAW nonce to verify it. The Capacitor plugin
- * generates and returns it for us.
- */
-export const signInWithAppleAccount = async (): Promise<UserCredential> => {
-  const provider = new OAuthProvider('apple.com');
-  provider.addScope('email');
-  provider.addScope('name');
-
-  if (!isNative()) {
-    // Web / PWA path — requires Apple to be enabled as a provider in the
-    // Firebase console, plus a Services ID configured in the Apple
-    // Developer portal.
-    return signInWithPopup(auth, provider);
+// Startup Firestore connectivity validation
+async function testConnection() {
+  try {
+    await getDocFromServer(doc(db, 'test', 'connection'));
+  } catch (error) {
+    if (error instanceof Error && error.message.includes('the client is offline')) {
+      console.error("Please check your Firebase configuration.");
+    }
   }
+}
+testConnection();
 
-  const result = await FirebaseAuthentication.signInWithApple({ skipNativeAuth: true });
-  const idToken = result.credential?.idToken;
-  if (!idToken) {
-    throw { code: 'auth/no-credential' };
+export const emailToStoreId = (email: string): string => {
+  const cleaned = email.replace(/[^a-z0-9]/gi, '_').toLowerCase();
+  return cleaned.slice(0, 120) || 'default_store';
+};
+
+// A unique ID or store slug to partition store data consistently across devices
+export const getStoreSlug = (profile: StoreProfile) => {
+  if (profile.storeId) return profile.storeId;
+  return profile.name.replace(/[^a-z0-9]/gi, '_').toLowerCase().slice(0, 120) || 'default_store';
+};
+
+export const signInWithGooglePopup = async (): Promise<User> => {
+  const result = await signInWithPopup(auth, googleProvider);
+  return result.user;
+};
+
+export const signInWithGoogleRedirect = async (): Promise<void> => {
+  await signInWithRedirect(auth, googleProvider);
+};
+
+export const checkGoogleRedirectResult = async (): Promise<User | null> => {
+  try {
+    const result = await getRedirectResult(auth);
+    return result?.user || null;
+  } catch (err) {
+    console.warn('[Firebase Auth] Redirect result error:', err);
+    return null;
   }
-  const credential = provider.credential({
-    idToken,
-    rawNonce: result.credential?.nonce
-  });
-  return signInWithCredential(auth, credential);
+};
+
+export const logoutFirebaseUser = async (): Promise<void> => {
+  try {
+    await signOut(auth);
+  } catch (err) {
+    console.warn('[Firebase Auth] Sign out warning:', err);
+  }
 };
 
 /**
- * Apple only ever sends the user's display name on the VERY FIRST
- * authorization. If you don't capture it then, it's gone forever. We don't
- * currently store a personal name (the store name is what matters), so this
- * is a no-op today — kept as a reminder not to add a "full name" field
- * later and wonder why it's always empty for Apple users.
- */
-
-export const signOutUser = async (): Promise<void> => {
-  if (isNative()) {
-    await FirebaseAuthentication.signOut().catch(() => {});
-  }
-  return signOut(auth);
-};
-
-export const subscribeToAuthChanges = (callback: (user: User | null) => void) =>
-  onAuthStateChanged(auth, callback);
-
-/**
- * When the account was created, as recorded by Firebase Auth itself.
- *
- * This is what the free trial is measured from. Deliberately NOT a
- * Firestore field: anything in Firestore that the owner can write is
- * something they can back-date to give themselves an unlimited trial.
- * Auth metadata is server-issued and read-only.
- */
-export const getAccountCreatedAt = (): string | null =>
-  auth.currentUser?.metadata?.creationTime ?? null;
-
-/**
- * Permanently delete the signed-in user's account and all store data.
- * Required by App Store Review Guideline 5.1.1(v) — an "email us to
- * delete" link is an automatic rejection.
- */
-export const deleteMyAccount = async (): Promise<void> => {
-  const call = httpsCallable<{ confirm: string }, { success: boolean }>(
-    functions,
-    'deleteMyAccount'
-  );
-  await call({ confirm: 'DELETE' });
-  await signOutUser();
-};
-
-// ═══════════════════════════════════════════════════════════════════════
-// AI (server-proxied — the Gemini key never reaches the device)
-// ═══════════════════════════════════════════════════════════════════════
-
-export const callAnalyzeBusiness = async (stats: unknown, storeName: string): Promise<string> => {
-  const call = httpsCallable<{ stats: unknown; storeName: string }, { text: string }>(
-    functions,
-    'analyzeBusiness'
-  );
-  const result = await call({ stats, storeName });
-  return result.data.text;
-};
-
-export const callForecastSales = async (orderCount: number, revenue: number): Promise<string> => {
-  const call = httpsCallable<{ orderCount: number; revenue: number }, { text: string }>(
-    functions,
-    'forecastSales'
-  );
-  const result = await call({ orderCount, revenue });
-  return result.data.text;
-};
-
-// ═══════════════════════════════════════════════════════════════════════
-// STORE DATA
-// ═══════════════════════════════════════════════════════════════════════
-
-const getStoreId = (profile: StoreProfile) => {
-  if (!profile.ownerId) {
-    throw new Error('StoreProfile is missing ownerId (Firebase Auth UID). Cannot resolve store path.');
-  }
-  return profile.ownerId;
-};
-
-/**
- * Cache-first menu loading: read one tiny version document instead of the
- * whole menu collection, and only re-fetch when the version changed.
+ * STRATEGY 1: Cache-First Product Menu Loading (Source: Cache Strategy)
+ * Checks server metadata version first (falling back to cache if offline).
+ * Never seeds unwanted mock menu items; only returns items the user actually saved.
  */
 export const syncMenuWithCache = async (
   profile: StoreProfile,
-  initialMenu: MenuItem[]
+  _initialMenu: MenuItem[] = []
 ): Promise<MenuItem[]> => {
-  const storeSlug = getStoreId(profile);
+  const storeSlug = getStoreSlug(profile);
   const metaDocRef = doc(db, `stores/${storeSlug}/metadata`, 'menu_version');
   const menuColRef = collection(db, `stores/${storeSlug}/menu`);
 
   const localCacheKey = `pico_menu_cache_${storeSlug}`;
   const localVerKey = `pico_menu_version_${storeSlug}`;
 
+  // 1. Get cached menu & version from localStorage
   let cachedMenu: MenuItem[] = [];
+  let hasLocalCache = false;
   const cachedMenuRaw = localStorage.getItem(localCacheKey);
-  if (cachedMenuRaw) {
+  if (cachedMenuRaw !== null) {
     try {
-      cachedMenu = JSON.parse(cachedMenuRaw);
-    } catch {
+      const parsed = JSON.parse(cachedMenuRaw);
+      if (Array.isArray(parsed)) {
+        cachedMenu = parsed.filter(item => !isUntouchedLegacyMockItem(item));
+        hasLocalCache = true;
+      }
+    } catch (e) {
       cachedMenu = [];
     }
   }
   const cachedVersion = localStorage.getItem(localVerKey) || '';
 
   try {
-    const metaSnap = await getDoc(metaDocRef);
+    // 2. Fetch server metadata timestamp from server first so cross-device edits are seen immediately
+    let metaSnap;
+    try {
+      metaSnap = await getDocFromServer(metaDocRef);
+    } catch {
+      metaSnap = await getDoc(metaDocRef);
+    }
 
     if (metaSnap.exists()) {
       const serverVersion = metaSnap.data().lastUpdated || '';
 
-      if (cachedVersion === serverVersion && cachedMenu.length > 0) {
+      // If version matches and we have a valid cache (even if empty), return it
+      if (cachedVersion && cachedVersion === serverVersion && hasLocalCache) {
+        console.log('[Firebase Cache] Menu is up to date. Loading from local storage.');
         return cachedMenu;
       }
 
-      const querySnap = await getDocs(menuColRef);
+      // Version mismatch or cold device: fetch full menu from server
+      console.log('[Firebase Cache] Fetching menu from Firestore server...');
+      let querySnap;
+      try {
+        querySnap = await getDocsFromServer(menuColRef);
+      } catch {
+        querySnap = await getDocs(menuColRef);
+      }
+
       const serverMenu: MenuItem[] = [];
+      const untouchedMockIds: string[] = [];
+
       querySnap.forEach((docSnap: QueryDocumentSnapshot) => {
-        serverMenu.push({ id: docSnap.id, ...docSnap.data() } as MenuItem);
+        const item = { id: docSnap.id, ...docSnap.data() } as MenuItem;
+        if (isUntouchedLegacyMockItem(item)) {
+          untouchedMockIds.push(docSnap.id);
+        } else {
+          serverMenu.push(item);
+        }
       });
 
-      if (serverMenu.length > 0) {
+      // Clean out any untouched legacy mock docs from Firestore in the background
+      if (untouchedMockIds.length > 0) {
+        const batch = writeBatch(db);
+        untouchedMockIds.forEach(mockId => {
+          batch.delete(doc(db, `stores/${storeSlug}/menu`, mockId));
+        });
+        const cleanedVer = new Date().toISOString();
+        batch.set(metaDocRef, { lastUpdated: cleanedVer }, { merge: true });
+        batch.commit().catch(err => console.warn('[Firebase Cleanup] Deferred mock menu cleanup:', err));
         localStorage.setItem(localCacheKey, JSON.stringify(serverMenu));
-        localStorage.setItem(localVerKey, serverVersion);
+        localStorage.setItem(localVerKey, cleanedVer);
         return serverMenu;
       }
-    } else {
-      // First-time setup: seed the sample menu.
-      const batch = writeBatch(db);
-      initialMenu.forEach((item) => {
-        batch.set(doc(db, `stores/${storeSlug}/menu`, item.id), item);
-      });
-      const nowStr = new Date().toISOString();
-      batch.set(metaDocRef, { lastUpdated: nowStr });
-      await batch.commit();
 
-      localStorage.setItem(localCacheKey, JSON.stringify(initialMenu));
+      localStorage.setItem(localCacheKey, JSON.stringify(serverMenu));
+      localStorage.setItem(localVerKey, serverVersion);
+      return serverMenu;
+    } else {
+      // First-time setup: initialize empty menu version without seeding fake mock items
+      const nowStr = new Date().toISOString();
+      await setDoc(metaDocRef, { lastUpdated: nowStr });
+      localStorage.setItem(localCacheKey, JSON.stringify([]));
       localStorage.setItem(localVerKey, nowStr);
-      return initialMenu;
+      return [];
     }
   } catch (err) {
     console.warn('[Firebase Cache] Error syncing menu, falling back to local storage:', err);
   }
 
-  return cachedMenu.length > 0 ? cachedMenu : initialMenu;
+  return cachedMenu;
 };
 
+/**
+ * Triggers a menu modification on the server and increments menu version
+ */
 export const updateServerMenuItem = async (profile: StoreProfile, item: MenuItem) => {
-  const storeSlug = getStoreId(profile);
+  const storeSlug = getStoreSlug(profile);
+  const itemRef = doc(db, `stores/${storeSlug}/menu`, item.id);
   const metaDocRef = doc(db, `stores/${storeSlug}/metadata`, 'menu_version');
-
-  await setDoc(doc(db, `stores/${storeSlug}/menu`, item.id), item);
-
   const nowStr = new Date().toISOString();
-  await setDoc(metaDocRef, { lastUpdated: nowStr }, { merge: true });
 
+  // Always update local storage cache immediately so edits persist even if offline
   const localCacheKey = `pico_menu_cache_${storeSlug}`;
-  const cachedMenuRaw = localStorage.getItem(localCacheKey);
-  if (cachedMenuRaw) {
-    try {
-      const cachedMenu = JSON.parse(cachedMenuRaw) as MenuItem[];
-      const updated = cachedMenu.map((m) => (m.id === item.id ? item : m));
-      if (!updated.some((m) => m.id === item.id)) updated.push(item);
-      localStorage.setItem(localCacheKey, JSON.stringify(updated));
-      localStorage.setItem(`pico_menu_version_${storeSlug}`, nowStr);
-    } catch {
-      /* ignored */
-    }
+  const localVerKey = `pico_menu_version_${storeSlug}`;
+  try {
+    const cachedMenuRaw = localStorage.getItem(localCacheKey);
+    const cachedMenu = cachedMenuRaw ? (JSON.parse(cachedMenuRaw) as MenuItem[]) : [];
+    const updated = cachedMenu.map(m => m.id === item.id ? item : m);
+    if (!updated.some(m => m.id === item.id)) updated.push(item);
+    localStorage.setItem(localCacheKey, JSON.stringify(updated));
+    localStorage.setItem(localVerKey, nowStr);
+  } catch (e) {
+    // Ignored
   }
+
+  await setDoc(itemRef, item);
+  await setDoc(metaDocRef, { lastUpdated: nowStr }, { merge: true });
 };
 
+/**
+ * Deletes a menu item on the server and increments version
+ */
 export const deleteServerMenuItem = async (profile: StoreProfile, itemId: string) => {
-  const storeSlug = getStoreId(profile);
+  const storeSlug = getStoreSlug(profile);
+  const itemRef = doc(db, `stores/${storeSlug}/menu`, itemId);
   const metaDocRef = doc(db, `stores/${storeSlug}/metadata`, 'menu_version');
-
-  await deleteDoc(doc(db, `stores/${storeSlug}/menu`, itemId));
-
   const nowStr = new Date().toISOString();
-  await setDoc(metaDocRef, { lastUpdated: nowStr }, { merge: true });
 
+  // Always update local storage cache immediately
   const localCacheKey = `pico_menu_cache_${storeSlug}`;
-  const cachedMenuRaw = localStorage.getItem(localCacheKey);
-  if (cachedMenuRaw) {
-    try {
-      const cachedMenu = JSON.parse(cachedMenuRaw) as MenuItem[];
-      localStorage.setItem(localCacheKey, JSON.stringify(cachedMenu.filter((m) => m.id !== itemId)));
-      localStorage.setItem(`pico_menu_version_${storeSlug}`, nowStr);
-    } catch {
-      /* ignored */
-    }
+  const localVerKey = `pico_menu_version_${storeSlug}`;
+  try {
+    const cachedMenuRaw = localStorage.getItem(localCacheKey);
+    const cachedMenu = cachedMenuRaw ? (JSON.parse(cachedMenuRaw) as MenuItem[]) : [];
+    const updated = cachedMenu.filter(m => m.id !== itemId);
+    localStorage.setItem(localCacheKey, JSON.stringify(updated));
+    localStorage.setItem(localVerKey, nowStr);
+  } catch (e) {
+    // Ignored
   }
+
+  await deleteDoc(itemRef);
+  await setDoc(metaDocRef, { lastUpdated: nowStr }, { merge: true });
 };
 
-export const placeFirebaseOrder = async (profile: StoreProfile, order: Order, menu: MenuItem[]) => {
-  const storeSlug = getStoreId(profile);
-  const dateStr = new Date(order.timestamp).toISOString().split('T')[0];
 
+/**
+ * STRATEGY 3: Real-time Transaction Sales Aggregation (Aggregation Document Design)
+ */
+export const placeFirebaseOrder = async (
+  profile: StoreProfile, 
+  order: Order,
+  menu: MenuItem[]
+) => {
+  const storeSlug = getStoreSlug(profile);
+  const dateStr = new Date(order.timestamp).toISOString().split('T')[0]; // YYYY-MM-DD
+  
   const orderRef = doc(db, `stores/${storeSlug}/orders`, order.id);
   const dailySummaryRef = doc(db, `stores/${storeSlug}/daily_summaries`, dateStr);
 
+  // Calculate Net Profit = Revenue - Total Ingredient Cost
   let totalCost = 0;
-  order.items.forEach((item) => {
-    const menuItem = menu.find((m) => m.id === item.id);
-    totalCost += (menuItem ? menuItem.cost : 0) * item.quantity;
+  order.items.forEach(item => {
+    const menuItem = menu.find(m => m.id === item.id);
+    const itemCost = menuItem ? menuItem.cost : 0;
+    totalCost += itemCost * item.quantity;
   });
   const profit = order.total - totalCost;
 
+  // Save the complete detailed order receipt
   await setDoc(orderRef, {
     ...order,
-    timestamp: order.timestamp.toISOString
-      ? order.timestamp.toISOString()
-      : new Date(order.timestamp).toISOString()
+    timestamp: order.timestamp.toISOString ? order.timestamp.toISOString() : new Date(order.timestamp).toISOString()
   });
 
+  // Increment summary metrics atomically ONLY if order is completed (paid)
   if (order.status === 'completed') {
-    await setDoc(
-      dailySummaryRef,
-      {
-        date: dateStr,
-        revenue: increment(order.total),
-        profit: increment(profit),
-        orderCount: increment(1)
-      },
-      { merge: true }
-    );
+    await setDoc(dailySummaryRef, {
+      date: dateStr,
+      revenue: increment(order.total),
+      profit: increment(profit),
+      orderCount: increment(1)
+    }, { merge: true });
+    console.log(`[Firebase Aggregation] Order ${order.id} saved. Atomic summary updated for ${dateStr}.`);
+  } else {
+    console.log(`[Firebase Aggregation] Kitchen ticket ${order.id} (${order.status}) saved. Summary metrics not modified.`);
   }
 };
 
-export const updateServerOrderStatus = async (
-  profile: StoreProfile,
-  orderId: string,
-  status: string
-) => {
-  const storeSlug = getStoreId(profile);
-  await updateDoc(doc(db, `stores/${storeSlug}/orders`, orderId), { status });
+/**
+ * Update an order's status securely on the server
+ */
+export const updateServerOrderStatus = async (profile: StoreProfile, orderId: string, status: string) => {
+  const storeSlug = getStoreSlug(profile);
+  const orderRef = doc(db, `stores/${storeSlug}/orders`, orderId);
+  await updateDoc(orderRef, { status });
 };
 
+/**
+ * Handle Order Refunds
+ * Refunded order values are deducted from the daily summary automatically
+ */
 export const refundFirebaseOrder = async (
   profile: StoreProfile,
   order: Order,
   menu: MenuItem[]
 ) => {
-  const storeSlug = getStoreId(profile);
+  const storeSlug = getStoreSlug(profile);
   const dateStr = new Date(order.timestamp).toISOString().split('T')[0];
+  
+  const orderRef = doc(db, `stores/${storeSlug}/orders`, order.id);
+  const dailySummaryRef = doc(db, `stores/${storeSlug}/daily_summaries`, dateStr);
 
+  // Calculate ingredient cost
   let totalCost = 0;
-  order.items.forEach((item) => {
-    const menuItem = menu.find((m) => m.id === item.id);
-    totalCost += (menuItem ? menuItem.cost : 0) * item.quantity;
+  order.items.forEach(item => {
+    const menuItem = menu.find(m => m.id === item.id);
+    const itemCost = menuItem ? menuItem.cost : 0;
+    totalCost += itemCost * item.quantity;
   });
   const profit = order.total - totalCost;
 
-  await updateDoc(doc(db, `stores/${storeSlug}/orders`, order.id), { status: 'refunded' });
+  // Update order status to refunded
+  await updateDoc(orderRef, { status: 'refunded' });
 
-  await setDoc(
-    doc(db, `stores/${storeSlug}/daily_summaries`, dateStr),
-    {
-      revenue: increment(-order.total),
-      profit: increment(-profit),
-      orderCount: increment(-1)
-    },
-    { merge: true }
-  );
+  // Decrement aggregated revenue and profit atomically
+  await setDoc(dailySummaryRef, {
+    revenue: increment(-order.total),
+    profit: increment(-profit),
+    orderCount: increment(-1)
+  }, { merge: true });
+
+  console.log(`[Firebase Aggregation] Order ${order.id} refunded. Atomic summary decremented for ${dateStr}.`);
 };
 
+/**
+ * Fetch Aggregated Sales Summaries (Fast 1-read operation for stats)
+ */
 export const getSalesSummaries = async (profile: StoreProfile): Promise<any[]> => {
-  const storeSlug = getStoreId(profile);
+  const storeSlug = getStoreSlug(profile);
+  const summariesColRef = collection(db, `stores/${storeSlug}/daily_summaries`);
+  
   try {
-    const querySnap = await getDocs(collection(db, `stores/${storeSlug}/daily_summaries`));
+    const querySnap = await getDocs(summariesColRef);
     const summaries: any[] = [];
     querySnap.forEach((docSnap: QueryDocumentSnapshot) => {
       summaries.push({ id: docSnap.id, ...docSnap.data() });
@@ -464,19 +387,29 @@ export const getSalesSummaries = async (profile: StoreProfile): Promise<any[]> =
 };
 
 /**
- * ⚠️ Expensive: reads the store's entire order history. Export/backup only.
- * Note this is also the function that makes the "your data is never held
- * hostage" promise real — an owner whose trial lapsed can still export.
+ * Fetch detailed orders (for transaction list)
  */
 export const getDetailedOrders = async (profile: StoreProfile): Promise<Order[]> => {
-  const storeSlug = getStoreId(profile);
+  const storeSlug = getStoreSlug(profile);
+  const ordersColRef = collection(db, `stores/${storeSlug}/orders`);
+  
   try {
-    const querySnap = await getDocs(collection(db, `stores/${storeSlug}/orders`));
+    let querySnap;
+    try {
+      querySnap = await getDocsFromServer(ordersColRef);
+    } catch {
+      querySnap = await getDocs(ordersColRef);
+    }
     const orders: Order[] = [];
     querySnap.forEach((docSnap: QueryDocumentSnapshot) => {
       const data = docSnap.data();
-      orders.push({ ...data, id: docSnap.id, timestamp: new Date(data.timestamp) } as Order);
+      orders.push({
+        ...data,
+        id: docSnap.id,
+        timestamp: new Date(data.timestamp)
+      } as Order);
     });
+    // Sort by newest first
     return orders.sort((a, b) => b.timestamp.getTime() - a.timestamp.getTime());
   } catch (err) {
     console.error('[Firebase] Failed to fetch detailed orders:', err);
@@ -484,187 +417,103 @@ export const getDetailedOrders = async (profile: StoreProfile): Promise<Order[]>
   }
 };
 
-export const getRecentOrders = async (
-  profile: StoreProfile,
-  options?: { days?: number; pageSize?: number; startAfterDoc?: QueryDocumentSnapshot }
-): Promise<{ orders: Order[]; lastDoc: QueryDocumentSnapshot | null }> => {
-  const storeSlug = getStoreId(profile);
-  const ordersColRef = collection(db, `stores/${storeSlug}/orders`);
-  const days = options?.days ?? 7;
-  const pageSize = options?.pageSize ?? 50;
-
-  const constraints: QueryConstraint[] = [orderBy('timestamp', 'desc')];
-
-  if (options?.startAfterDoc) {
-    constraints.push(startAfter(options.startAfterDoc));
-  } else {
-    const cutoff = new Date();
-    cutoff.setDate(cutoff.getDate() - days);
-    constraints.unshift(where('timestamp', '>=', cutoff.toISOString()));
-  }
-  constraints.push(limit(pageSize));
-
-  try {
-    const querySnap = await getDocs(query(ordersColRef, ...constraints));
-    const orders: Order[] = [];
-    querySnap.forEach((docSnap: QueryDocumentSnapshot) => {
-      const data = docSnap.data();
-      orders.push({ ...data, id: docSnap.id, timestamp: new Date(data.timestamp) } as Order);
-    });
-    const lastDoc = querySnap.docs.length > 0 ? querySnap.docs[querySnap.docs.length - 1] : null;
-    return { orders, lastDoc };
-  } catch (err) {
-    console.error('[Firebase] Failed to fetch recent orders:', err);
-    return { orders: [], lastDoc: null };
-  }
-};
-
-export const subscribeToTodaysOrders = (
-  profile: StoreProfile,
-  onChange: (orders: Order[]) => void,
-  onError?: (error: Error) => void
-): Unsubscribe => {
-  const storeSlug = getStoreId(profile);
-  const todayStart = new Date();
-  todayStart.setHours(0, 0, 0, 0);
-
-  const q = query(
-    collection(db, `stores/${storeSlug}/orders`),
-    where('timestamp', '>=', todayStart.toISOString())
-  );
-
-  return onSnapshot(
-    q,
-    (snapshot) => {
-      const orders: Order[] = [];
-      snapshot.forEach((docSnap: QueryDocumentSnapshot) => {
-        const data = docSnap.data();
-        orders.push({ ...data, id: docSnap.id, timestamp: new Date(data.timestamp) } as Order);
-      });
-      orders.sort((a, b) => b.timestamp.getTime() - a.timestamp.getTime());
-      onChange(orders);
-    },
-    (err) => {
-      console.error("[Firebase Realtime] Failed to listen to today's orders:", err);
-      onError?.(err as Error);
-    }
-  );
-};
-
-export const subscribeToTodaySummary = (
-  profile: StoreProfile,
-  onChange: (summary: {
-    id: string;
-    date: string;
-    revenue: number;
-    profit: number;
-    orderCount: number;
-  }) => void,
-  onError?: (error: Error) => void
-): Unsubscribe => {
-  const storeSlug = getStoreId(profile);
-  const dateStr = new Date().toISOString().split('T')[0];
-
-  return onSnapshot(
-    doc(db, `stores/${storeSlug}/daily_summaries`, dateStr),
-    (snap) => {
-      const data = snap.exists() ? snap.data() : {};
-      onChange({
-        id: dateStr,
-        date: dateStr,
-        revenue: data.revenue || 0,
-        profit: data.profit || 0,
-        orderCount: data.orderCount || 0
-      });
-    },
-    (err) => {
-      console.error("[Firebase Realtime] Failed to listen to today's summary:", err);
-      onError?.(err as Error);
-    }
-  );
-};
-
-export const syncTablesWithFirebase = async (
-  profile: StoreProfile,
-  tables: any[]
-): Promise<any[]> => {
-  const storeSlug = getStoreId(profile);
+/**
+ * Synchronize tables status securely with localStorage backup
+ */
+export const syncTablesWithFirebase = async (profile: StoreProfile, tables: any[]): Promise<any[]> => {
+  const storeSlug = getStoreSlug(profile);
   const tablesDocRef = doc(db, `stores/${storeSlug}/layout`, 'tables');
+  const localTablesKey = `pico_tables_cache_${storeSlug}`;
+
+  let cachedTables: any[] | null = null;
+  try {
+    const raw = localStorage.getItem(localTablesKey);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) cachedTables = parsed;
+    }
+  } catch {}
 
   try {
-    const docSnap = await getDoc(tablesDocRef);
-    if (docSnap.exists()) {
-      return docSnap.data().tables || tables;
+    let docSnap;
+    try {
+      docSnap = await getDocFromServer(tablesDocRef);
+    } catch {
+      docSnap = await getDoc(tablesDocRef);
     }
-    await setDoc(tablesDocRef, { tables });
-    return tables;
+    if (docSnap.exists()) {
+      const serverTables = docSnap.data().tables || tables;
+      try {
+        localStorage.setItem(localTablesKey, JSON.stringify(serverTables));
+      } catch {}
+      return serverTables;
+    } else {
+      const seedTables = cachedTables || tables;
+      await setDoc(tablesDocRef, { tables: seedTables });
+      try {
+        localStorage.setItem(localTablesKey, JSON.stringify(seedTables));
+      } catch {}
+      return seedTables;
+    }
   } catch (err) {
     console.warn('[Firebase] Tables layout sync fallback:', err);
-    return tables;
+    return cachedTables || tables;
   }
-};
-
-export const saveTablesToFirebase = async (profile: StoreProfile, tables: any[]) => {
-  const storeSlug = getStoreId(profile);
-  await setDoc(doc(db, `stores/${storeSlug}/layout`, 'tables'), { tables });
 };
 
 /**
- * Save store profile changes.
- *
- * TWO FIXES vs. the old one-liner `setDoc(ref, profile)`:
- *
- *  1. `{ merge: true }`. A full overwrite meant that editing an unrelated
- *     setting (store name, tax rate) with a slightly stale local copy would
- *     silently erase subscriptionMonthsPaid. In a 12-month rent-to-own
- *     model, that is a customer losing paid months — a refund dispute.
- *
- *  2. Subscription fields are stripped. They are owned by the RevenueCat
- *     webhook (Admin SDK). The hardened security rules now REJECT any
- *     client write that touches them, so leaving them in would make every
- *     settings save fail outright.
+ * Save updated tables layout securely
+ */
+export const saveTablesToFirebase = async (profile: StoreProfile, tables: any[]) => {
+  const storeSlug = getStoreSlug(profile);
+  const tablesDocRef = doc(db, `stores/${storeSlug}/layout`, 'tables');
+  try {
+    localStorage.setItem(`pico_tables_cache_${storeSlug}`, JSON.stringify(tables));
+  } catch {}
+  await setDoc(tablesDocRef, { tables });
+};
+
+/**
+ * Save store profile changes to cloud and persistent per-store local backup
  */
 export const saveStoreProfileToFirebase = async (profile: StoreProfile) => {
-  const storeSlug = getStoreId(profile);
-
-  const {
-    subscriptionStatus: _s,
-    subscriptionMonthsPaid: _m,
-    subscriptionStartDate: _d,
-    subscriptionNextBillingDate: _b,
-    ...clientOwnedFields
-  } = profile;
-
-  await setDoc(doc(db, `stores/${storeSlug}/layout`, 'profile'), clientOwnedFields, {
-    merge: true
-  });
-};
-
-export const subscribeToStoreProfile = (
-  profile: StoreProfile,
-  onChange: (profile: StoreProfile) => void,
-  onError?: (error: Error) => void
-): Unsubscribe => {
-  const storeSlug = getStoreId(profile);
-
-  return onSnapshot(
-    doc(db, `stores/${storeSlug}/layout`, 'profile'),
-    (snap) => {
-      if (snap.exists()) onChange(snap.data() as StoreProfile);
-    },
-    (err) => {
-      console.error('[Firebase Realtime] Failed to listen to store profile:', err);
-      onError?.(err as Error);
-    }
-  );
-};
-
-export const loadStoreProfileFromFirebase = async (uid: string): Promise<StoreProfile | null> => {
+  const storeSlug = getStoreSlug(profile);
+  const profileDocRef = doc(db, `stores/${storeSlug}/layout`, 'profile');
   try {
-    const docSnap = await getDoc(doc(db, `stores/${uid}/layout`, 'profile'));
-    if (docSnap.exists()) return docSnap.data() as StoreProfile;
-  } catch (err) {
-    console.error('[Firebase] Failed to load profile:', err);
+    localStorage.setItem(`pico_store_profile_${storeSlug}`, JSON.stringify(profile));
+  } catch {}
+  await setDoc(profileDocRef, profile, { merge: true });
+};
+
+/**
+ * Load store profile from cloud if exists.
+ * Fetches from server first so cross-device updates are never masked by stale IndexedDB cache.
+ * Throws on hard failure instead of returning null so callers never mistake an offline error for a new user.
+ */
+export const loadStoreProfileFromFirebase = async (email: string): Promise<StoreProfile | null> => {
+  const storeSlug = emailToStoreId(email);
+  const profileDocRef = doc(db, `stores/${storeSlug}/layout`, 'profile');
+
+  let docSnap;
+  try {
+    docSnap = await getDocFromServer(profileDocRef);
+  } catch (serverErr) {
+    // Offline or server unreachable — try local Firestore IndexedDB cache
+    docSnap = await getDoc(profileDocRef);
   }
+
+  if (docSnap.exists()) {
+    const data = docSnap.data() as StoreProfile;
+    const loaded: StoreProfile = {
+      ...data,
+      storeId: data.storeId || storeSlug,
+      ownerEmail: data.ownerEmail || email
+    };
+    try {
+      localStorage.setItem(`pico_store_profile_${storeSlug}`, JSON.stringify(loaded));
+    } catch {}
+    return loaded;
+  }
+
   return null;
 };

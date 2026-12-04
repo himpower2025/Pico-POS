@@ -24,103 +24,13 @@ import {
   syncTablesWithFirebase, 
   saveTablesToFirebase, 
   saveStoreProfileToFirebase,
+  loadStoreProfileFromFirebase,
   updateServerOrderStatus
 } from './services/firebaseService';
 import { formatCurrency } from './lib/utils';
 
-// Mock Initial Data (Global Currency Prices & Images)
-const INITIAL_MENU: MenuItem[] = [
-  { 
-    id: '1', 
-    name: 'Americano', 
-    category: 'coffee', 
-    price: 3.50, 
-    cost: 0.80, 
-    stock: 100,
-    color: 'bg-amber-800',
-    image: 'https://images.unsplash.com/photo-1509042239860-f550ce710b93?auto=format&fit=crop&w=600&q=80'
-  },
-  { 
-    id: '2', 
-    name: 'Cafe Latte', 
-    category: 'coffee', 
-    price: 4.50, 
-    cost: 1.20, 
-    stock: 80,
-    color: 'bg-amber-100',
-    image: 'https://images.unsplash.com/photo-1561047029-3000c68339ca?auto=format&fit=crop&w=600&q=80'
-  },
-  { 
-    id: '3', 
-    name: 'Cappuccino', 
-    category: 'coffee', 
-    price: 4.50, 
-    cost: 1.20, 
-    stock: 50,
-    color: 'bg-amber-100',
-    image: 'https://images.unsplash.com/photo-1572442388796-11668a67e53d?auto=format&fit=crop&w=600&q=80'
-  },
-  { 
-    id: '4', 
-    name: 'Vanilla Latte', 
-    category: 'coffee', 
-    price: 5.00, 
-    cost: 1.50, 
-    stock: 40,
-    color: 'bg-amber-100',
-    image: 'https://images.unsplash.com/photo-1541167760496-1628856ab772?auto=format&fit=crop&w=600&q=80'
-  },
-  { 
-    id: '5', 
-    name: 'Lemonade', 
-    category: 'beverage', 
-    price: 4.00, 
-    cost: 0.50, 
-    stock: 30,
-    color: 'bg-yellow-200',
-    image: 'https://images.unsplash.com/photo-1513558161293-cdaf765ed2fd?auto=format&fit=crop&w=600&q=80'
-  },
-  { 
-    id: '6', 
-    name: 'Mint Mojito', 
-    category: 'beverage', 
-    price: 5.50, 
-    cost: 1.00, 
-    stock: 25,
-    color: 'bg-green-200',
-    image: 'https://images.unsplash.com/photo-1621263764928-df1444c5e859?auto=format&fit=crop&w=600&q=80'
-  },
-  { 
-    id: '7', 
-    name: 'Chocolate Cake', 
-    category: 'dessert', 
-    price: 6.50, 
-    cost: 2.00, 
-    stock: 10, // Low stock demo
-    color: 'bg-brown-400',
-    image: 'https://images.unsplash.com/photo-1578985545062-69928b1d9587?auto=format&fit=crop&w=600&q=80'
-  },
-  { 
-    id: '8', 
-    name: 'Cheese Cake', 
-    category: 'dessert', 
-    price: 7.00, 
-    cost: 2.50, 
-    stock: 0, // Out of stock demo
-    color: 'bg-yellow-100',
-    image: 'https://images.unsplash.com/photo-1533134242443-d4fd215305ad?auto=format&fit=crop&w=600&q=80'
-  },
-  { 
-    id: '9', 
-    name: 'Club Sandwich', 
-    category: 'meal', 
-    price: 12.00, 
-    cost: 4.00, 
-    stock: 20,
-    color: 'bg-green-100',
-    image: 'https://images.unsplash.com/photo-1528735602780-2552fd46c7af?auto=format&fit=crop&w=600&q=80'
-  },
-];
+// Clean empty menu by default — only user-configured items are shown
+const INITIAL_MENU: MenuItem[] = [];
 
 // Initialize tables with some default grid-like coordinates (percentages)
 const INITIAL_TABLES: Table[] = [
@@ -142,11 +52,13 @@ const App: React.FC = () => {
   const [mode, setMode] = useState<AppMode>(AppMode.POS);
   const [orders, setOrders] = useState<Order[]>([]);
   const [tables, setTables] = useState<Table[]>(INITIAL_TABLES);
-  const [menu, setMenu] = useState<MenuItem[]>(INITIAL_MENU);
+  const [menu, setMenu] = useState<MenuItem[]>([]);
   const [lastOrder, setLastOrder] = useState<Order | null>(null);
   const [posKey, setPosKey] = useState(0);
   const [isSyncing, setIsSyncing] = useState(false);
   const hasLoadedRef = useRef(false);
+  const profileSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pendingProfileRef = useRef<StoreProfile | null>(null);
 
   // Notifications State & Logic
   const [notifications, setNotifications] = useState<AppNotification[]>([]);
@@ -211,12 +123,32 @@ const App: React.FC = () => {
     const loadCloudData = async () => {
       setIsSyncing(true);
       try {
-        // Run all cloud sync operations in parallel to optimize initial load speed
-        const [syncedMenu, syncedTables, loadedOrders] = await Promise.all([
+        // Run all cloud sync operations in parallel (including latest StoreProfile for cross-device sync)
+        const [cloudProfile, syncedMenu, syncedTables, loadedOrders] = await Promise.all([
+          storeProfile.ownerEmail
+            ? loadStoreProfileFromFirebase(storeProfile.ownerEmail).catch(() => null)
+            : Promise.resolve(null),
           syncMenuWithCache(storeProfile, INITIAL_MENU),
           syncTablesWithFirebase(storeProfile, INITIAL_TABLES),
           getDetailedOrders(storeProfile)
         ]);
+
+        let activeProfile = storeProfile;
+        if (cloudProfile) {
+          const localTs = storeProfile.updatedAt ? new Date(storeProfile.updatedAt).getTime() : 0;
+          const cloudTs = cloudProfile.updatedAt ? new Date(cloudProfile.updatedAt).getTime() : 0;
+          if (cloudTs > localTs || (!localTs && cloudProfile.name)) {
+            activeProfile = cloudProfile;
+            setStoreProfile(cloudProfile);
+            try {
+              localStorage.setItem('pico_active_store_profile', JSON.stringify(cloudProfile));
+              const slug = cloudProfile.storeId || storeProfile.storeId;
+              if (slug) {
+                localStorage.setItem(`pico_store_profile_${slug}`, JSON.stringify(cloudProfile));
+              }
+            } catch {}
+          }
+        }
 
         setMenu(syncedMenu);
         setTables(syncedTables);
@@ -225,7 +157,7 @@ const App: React.FC = () => {
         // Trigger welcome success notification upon cloud sync
         addNotification(
           'POS System Ready',
-          `Connected to ${storeProfile.name || 'Pico Cloud'}. Loaded ${syncedMenu.length} menu items & ${loadedOrders.length} receipts securely.`,
+          `Connected to ${activeProfile.name || 'Pico Cloud'}. Loaded ${syncedMenu.length} menu items & ${loadedOrders.length} receipts securely.`,
           'success'
         );
       } catch (err) {
@@ -397,14 +329,59 @@ const App: React.FC = () => {
   };
 
   const handleUpdateProfile = async (newProfile: StoreProfile) => {
-    setStoreProfile(newProfile);
+    const stampedProfile: StoreProfile = {
+      ...newProfile,
+      updatedAt: new Date().toISOString()
+    };
+    setStoreProfile(stampedProfile);
+    pendingProfileRef.current = stampedProfile;
+
     try {
-      localStorage.setItem('pico_active_store_profile', JSON.stringify(newProfile));
+      localStorage.setItem('pico_active_store_profile', JSON.stringify(stampedProfile));
+      if (stampedProfile.storeId) {
+        localStorage.setItem(`pico_store_profile_${stampedProfile.storeId}`, JSON.stringify(stampedProfile));
+      }
     } catch {}
-    saveStoreProfileToFirebase(newProfile).catch(err => {
-      console.error('Failed to sync profile to Firebase:', err);
-    });
+
+    if (profileSaveTimerRef.current) {
+      clearTimeout(profileSaveTimerRef.current);
+    }
+    profileSaveTimerRef.current = setTimeout(() => {
+      const toSave = pendingProfileRef.current;
+      pendingProfileRef.current = null;
+      if (toSave) {
+        saveStoreProfileToFirebase(toSave).catch(err => {
+          console.error('Failed to sync profile to Firebase:', err);
+        });
+      }
+    }, 300);
   };
+
+  // Flush any pending profile write when tab is hidden/closed
+  useEffect(() => {
+    const flushPendingProfile = () => {
+      if (profileSaveTimerRef.current) {
+        clearTimeout(profileSaveTimerRef.current);
+        profileSaveTimerRef.current = null;
+      }
+      if (pendingProfileRef.current) {
+        const toSave = pendingProfileRef.current;
+        pendingProfileRef.current = null;
+        saveStoreProfileToFirebase(toSave).catch(err => {
+          console.error('Failed to flush profile to Firebase:', err);
+        });
+      }
+    };
+    const handleVisChange = () => {
+      if (document.visibilityState === 'hidden') flushPendingProfile();
+    };
+    window.addEventListener('beforeunload', flushPendingProfile);
+    document.addEventListener('visibilitychange', handleVisChange);
+    return () => {
+      window.removeEventListener('beforeunload', flushPendingProfile);
+      document.removeEventListener('visibilitychange', handleVisChange);
+    };
+  }, []);
 
   const handleUpdateMenu = async (newMenu: MenuItem[]) => {
     setMenu(newMenu);
@@ -438,6 +415,18 @@ const App: React.FC = () => {
   };
 
   const handleLogout = async () => {
+    if (profileSaveTimerRef.current) {
+      clearTimeout(profileSaveTimerRef.current);
+      profileSaveTimerRef.current = null;
+    }
+    if (pendingProfileRef.current) {
+      try {
+        await saveStoreProfileToFirebase(pendingProfileRef.current);
+      } catch (err) {
+        console.warn('Pending profile flush on logout failed:', err);
+      }
+      pendingProfileRef.current = null;
+    }
     try {
       localStorage.removeItem('pico_active_store_profile');
     } catch {}
@@ -449,6 +438,7 @@ const App: React.FC = () => {
       console.warn('[Firebase Auth] Sign out warning:', err);
     }
     setStoreProfile(null);
+    setMenu([]);
     setOrders([]); 
   };
 

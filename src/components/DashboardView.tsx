@@ -49,15 +49,27 @@ const DashboardView: React.FC<DashboardViewProps> = ({ orders, onUpdateOrders, m
     onConfirm: () => {}
   });
 
-  // Custom operational expenses
+  const expenseStorageKey = `pico_operating_expenses_${storeProfile.storeId || storeProfile.name.replace(/[^a-z0-9]/gi, '_').toLowerCase() || 'default'}`;
+
+  // Custom operational expenses (starts clean with no dummy mock expenses)
   const [expenses, setExpenses] = useState<OperationalExpense[]>(() => {
     try {
-      const saved = localStorage.getItem('pico_operating_expenses');
-      return saved ? JSON.parse(saved) : [
-        { id: 'exp-1', description: 'Monthly Shop Rent', amount: 350, date: new Date().toISOString().split('T')[0], category: 'Rent' },
-        { id: 'exp-2', description: 'Electricity & Water Utilities', amount: 80, date: new Date().toISOString().split('T')[0], category: 'Utilities' },
-        { id: 'exp-3', description: 'Store Marketing Flyers', amount: 45, date: new Date().toISOString().split('T')[0], category: 'Marketing' }
-      ];
+      const saved = localStorage.getItem(expenseStorageKey);
+      if (saved) {
+        return JSON.parse(saved);
+      }
+      // Migrate away from legacy global key while stripping untouched hardcoded mock items
+      const legacySaved = localStorage.getItem('pico_operating_expenses');
+      if (legacySaved) {
+        const parsed = JSON.parse(legacySaved) as OperationalExpense[];
+        const cleaned = parsed.filter(e =>
+          !(e.id === 'exp-1' && e.description === 'Monthly Shop Rent' && e.amount === 350) &&
+          !(e.id === 'exp-2' && e.description === 'Electricity & Water Utilities' && e.amount === 80) &&
+          !(e.id === 'exp-3' && e.description === 'Store Marketing Flyers' && e.amount === 45)
+        );
+        return cleaned;
+      }
+      return [];
     } catch (e) {
       return [];
     }
@@ -65,7 +77,9 @@ const DashboardView: React.FC<DashboardViewProps> = ({ orders, onUpdateOrders, m
 
   const saveExpenses = (updatedExpenses: OperationalExpense[]) => {
     setExpenses(updatedExpenses);
-    localStorage.setItem('pico_operating_expenses', JSON.stringify(updatedExpenses));
+    try {
+      localStorage.setItem(expenseStorageKey, JSON.stringify(updatedExpenses));
+    } catch {}
   };
 
   const currencyConfig = getCurrencyConfig(storeProfile.currency);
@@ -144,28 +158,76 @@ const DashboardView: React.FC<DashboardViewProps> = ({ orders, onUpdateOrders, m
     };
   }, [orders, menu, expenses]);
 
-  // Mock data generation
+  // Real sales & profit trends computed strictly from actual completed orders
   const chartData = useMemo(() => {
+    const validOrders = orders.filter(o => o.status === 'completed');
+    const now = new Date();
+
+    const getOrderCost = (order: Order) => {
+      return order.items.reduce((sum, item) => {
+        const menuItem = menu.find(m => m.id === item.id);
+        const itemCost = menuItem ? menuItem.cost : (item.cost || 0);
+        return sum + itemCost * item.quantity;
+      }, 0);
+    };
+
     if (timeRange === 'day') {
-      return Array.from({ length: 12 }, (_, i) => ({
-        name: `${i + 10}:00`,
-        sales: Math.floor(Math.random() * 20000) + 5000,
-        profit: Math.floor(Math.random() * 10000) + 2000
+      const buckets = Array.from({ length: 12 }, (_, i) => ({
+        name: `${i + 9}:00`,
+        sales: 0,
+        profit: 0
       }));
+      validOrders.forEach(order => {
+        const d = new Date(order.timestamp);
+        if (
+          d.getFullYear() === now.getFullYear() &&
+          d.getMonth() === now.getMonth() &&
+          d.getDate() === now.getDate()
+        ) {
+          const hour = d.getHours();
+          const idx = Math.max(0, Math.min(11, hour - 9));
+          const cost = getOrderCost(order);
+          buckets[idx].sales += order.total;
+          buckets[idx].profit += order.total - cost;
+        }
+      });
+      return buckets;
     } else if (timeRange === 'month') {
-        return Array.from({ length: 30 }, (_, i) => ({
-            name: `${i + 1}`,
-            sales: Math.floor(Math.random() * 100000) + 30000,
-            profit: Math.floor(Math.random() * 50000) + 10000
-        }));
+      const daysInMonth = new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate();
+      const buckets = Array.from({ length: daysInMonth }, (_, i) => ({
+        name: `${i + 1}`,
+        sales: 0,
+        profit: 0
+      }));
+      validOrders.forEach(order => {
+        const d = new Date(order.timestamp);
+        if (d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth()) {
+          const idx = d.getDate() - 1;
+          if (buckets[idx]) {
+            const cost = getOrderCost(order);
+            buckets[idx].sales += order.total;
+            buckets[idx].profit += order.total - cost;
+          }
+        }
+      });
+      return buckets;
     } else {
-        return ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'].map(m => ({
-            name: m,
-            sales: Math.floor(Math.random() * 500000) + 100000,
-            profit: Math.floor(Math.random() * 200000) + 50000
-        }));
+      const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+      const buckets = months.map(m => ({ name: m, sales: 0, profit: 0 }));
+      validOrders.forEach(order => {
+        const d = new Date(order.timestamp);
+        if (d.getFullYear() === now.getFullYear()) {
+          const idx = d.getMonth();
+          if (buckets[idx]) {
+            const cost = getOrderCost(order);
+            buckets[idx].sales += order.total;
+            buckets[idx].profit += order.total - cost;
+          }
+        }
+      });
+      return buckets;
     }
-  }, [timeRange]);
+  }, [orders, menu, timeRange]);
 
   const handleRunAnalysis = async () => {
     if (aiCredits <= 0) {

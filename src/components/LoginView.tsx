@@ -128,8 +128,40 @@ const LoginView: React.FC<LoginViewProps> = ({ onLogin }) => {
 
   const processLogin = async (userEmail: string, displayName?: string, uid?: string) => {
     setIsLoading(true);
+    setErrorMsg(null);
     const storeSlug = emailToStoreId(userEmail);
     const isSubscribed = isActiveSubscriberEmail(userEmail, storeSlug);
+    const localProfileKey = `pico_store_profile_${storeSlug}`;
+
+    let localBackup: StoreProfile | null = null;
+    try {
+      const rawBackup = localStorage.getItem(localProfileKey);
+      if (rawBackup) {
+        localBackup = JSON.parse(rawBackup) as StoreProfile;
+      }
+    } catch {
+      localBackup = null;
+    }
+
+    const applySubscriberStatus = (p: StoreProfile): { profile: StoreProfile; changed: boolean } => {
+      if (isSubscribed && (!p.subscriptionStatus || p.subscriptionStatus === 'none')) {
+        const now = new Date();
+        const nextBilling = new Date(now);
+        nextBilling.setMonth(now.getMonth() + 1);
+        return {
+          changed: true,
+          profile: {
+            ...p,
+            subscriptionStatus: 'monthly',
+            subscriptionMonthsPaid: Math.max(1, p.subscriptionMonthsPaid || 0),
+            subscriptionStartDate: p.subscriptionStartDate || now.toLocaleDateString(),
+            subscriptionNextBillingDate: p.subscriptionNextBillingDate || nextBilling.toLocaleDateString(),
+            updatedAt: new Date().toISOString()
+          }
+        };
+      }
+      return { profile: p, changed: false };
+    };
 
     const buildDefaultProfile = (): StoreProfile => {
       const isDemo = userEmail.includes('demo');
@@ -148,14 +180,15 @@ const LoginView: React.FC<LoginViewProps> = ({ onLogin }) => {
         ownerId: uid || storeSlug,
         ownerEmail: userEmail,
         name: storeName,
-        location: isDemo ? 'Gangnam, Seoul' : 'Main Branch',
+        location: isDemo ? 'Gangnam, Seoul' : '',
         currency: isDemo ? 'KRW' : 'USD',
         taxRate: isDemo ? 10 : 13,
-        panNumber: isDemo ? '123-456-7890' : '987-654-321',
+        panNumber: isDemo ? '123-456-7890' : '',
         logoIcon: isDemo ? 'coffee' : 'cloud',
         themeColor: isDemo ? 'bg-indigo-900' : 'bg-indigo-600',
         subscriptionStatus: isSubscribed ? 'monthly' : 'none',
         subscriptionMonthsPaid: isSubscribed ? 1 : 0,
+        updatedAt: now.toISOString(),
         ...(isSubscribed
           ? {
               subscriptionStartDate: now.toLocaleDateString(),
@@ -166,39 +199,76 @@ const LoginView: React.FC<LoginViewProps> = ({ onLogin }) => {
     };
 
     try {
-      // Load store profile with a 4.5s timeout guard so slow/offline devices never hang
-      let profile = await withTimeout(
+      // Wait up to 10s with a distinct timeout sentinel so slow connections NEVER look like a brand-new user
+      const result = await withTimeout<StoreProfile | null | '__TIMEOUT__'>(
         loadStoreProfileFromFirebase(userEmail),
-        4500,
-        null
+        10000,
+        '__TIMEOUT__'
       );
 
-      if (!profile) {
-        profile = buildDefaultProfile();
-        // Sync new profile in background so login never stalls on offline/firewalled networks
+      if (result === '__TIMEOUT__') {
+        if (localBackup) {
+          const { profile: finalProfile } = applySubscriberStatus(localBackup);
+          try {
+            localStorage.setItem(localProfileKey, JSON.stringify(finalProfile));
+          } catch {}
+          onLogin(finalProfile);
+        } else {
+          setErrorMsg('Connection timed out while loading your saved store settings. Please check your internet connection and try again.');
+        }
+        return;
+      }
+
+      let profile: StoreProfile;
+      let shouldSaveToCloud = false;
+
+      if (!result) {
+        if (localBackup) {
+          // Restore local backup if cloud doc wasn't synced yet instead of wiping settings
+          profile = localBackup;
+          shouldSaveToCloud = true;
+        } else {
+          // Confirmed genuinely new store: initialize clean default profile
+          profile = buildDefaultProfile();
+          shouldSaveToCloud = true;
+        }
+      } else {
+        // Cloud profile found — keep local backup if it has a strictly newer timestamp (e.g. offline edits)
+        const localTs = localBackup?.updatedAt ? new Date(localBackup.updatedAt).getTime() : 0;
+        const cloudTs = result.updatedAt ? new Date(result.updatedAt).getTime() : 0;
+        if (localBackup && localTs > cloudTs) {
+          profile = localBackup;
+          shouldSaveToCloud = true;
+        } else {
+          profile = result;
+        }
+      }
+
+      const subResult = applySubscriberStatus(profile);
+      profile = subResult.profile;
+      if (subResult.changed) {
+        shouldSaveToCloud = true;
+      }
+
+      try {
+        localStorage.setItem(localProfileKey, JSON.stringify(profile));
+      } catch {}
+
+      if (shouldSaveToCloud) {
         saveStoreProfileToFirebase(profile).catch(err => {
-          console.warn('[Firebase Login] Background profile save deferred:', err);
-        });
-      } else if (isSubscribed && (!profile.subscriptionStatus || profile.subscriptionStatus === 'none')) {
-        const now = new Date();
-        const nextBilling = new Date(now);
-        nextBilling.setMonth(now.getMonth() + 1);
-        profile = {
-          ...profile,
-          subscriptionStatus: 'monthly',
-          subscriptionMonthsPaid: Math.max(1, profile.subscriptionMonthsPaid || 0),
-          subscriptionStartDate: profile.subscriptionStartDate || now.toLocaleDateString(),
-          subscriptionNextBillingDate: profile.subscriptionNextBillingDate || nextBilling.toLocaleDateString()
-        };
-        saveStoreProfileToFirebase(profile).catch(err => {
-          console.warn('[Firebase Login] Background subscription upgrade deferred:', err);
+          console.warn('[Firebase Login] Background profile sync deferred:', err);
         });
       }
 
       onLogin(profile);
     } catch (err) {
-      console.error('[Firebase Login] Error loading profile, using local fallback:', err);
-      onLogin(buildDefaultProfile());
+      console.error('[Firebase Login] Error loading profile:', err);
+      if (localBackup) {
+        const { profile: finalProfile } = applySubscriberStatus(localBackup);
+        onLogin(finalProfile);
+      } else {
+        setErrorMsg('Unable to load your store settings from the cloud. Please check your internet connection and try again.');
+      }
     } finally {
       setIsLoading(false);
       setIsGoogleLoading(false);

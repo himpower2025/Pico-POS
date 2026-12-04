@@ -600,7 +600,24 @@ const SettingsView: React.FC<SettingsViewProps> = ({
 
                     {/* Menu List */}
                     <div className="grid grid-cols-1 gap-4">
-                        {menu.map(item => (
+                        {menu.length === 0 ? (
+                            <div className="bg-white rounded-2xl border border-dashed border-gray-200 p-12 text-center space-y-3">
+                                <div className="w-14 h-14 bg-indigo-50 text-indigo-600 rounded-2xl flex items-center justify-center mx-auto">
+                                    <Coffee size={28} />
+                                </div>
+                                <h3 className="text-base font-bold text-gray-800">No menu items yet</h3>
+                                <p className="text-xs text-gray-500 max-w-sm mx-auto">
+                                    Your menu list is clean. Click &ldquo;Add Item&rdquo; to register your store&apos;s own drinks, meals, and prices in {storeProfile.currency}.
+                                </p>
+                                <button
+                                    onClick={openNewItemModal}
+                                    className="inline-flex items-center gap-2 bg-indigo-600 hover:bg-indigo-700 text-white px-4 py-2 rounded-xl text-xs font-bold shadow-sm transition cursor-pointer"
+                                >
+                                    <Plus size={16} /> Add First Item
+                                </button>
+                            </div>
+                        ) : (
+                        menu.map(item => (
                             <div key={item.id} className="bg-white p-4 rounded-xl shadow-sm border border-gray-100 flex items-center gap-4 group hover:border-indigo-300 transition">
                                 <img src={item.image} alt={item.name} className="w-16 h-16 rounded-lg object-cover bg-gray-200 shrink-0" />
                                 <div className="flex-1 min-w-0">
@@ -629,7 +646,8 @@ const SettingsView: React.FC<SettingsViewProps> = ({
                                     </button>
                                 </div>
                             </div>
-                        ))}
+                        ))
+                        )}
                     </div>
                 </div>
             )}

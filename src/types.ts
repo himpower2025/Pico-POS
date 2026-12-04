@@ -58,6 +58,7 @@ export interface StoreProfile {
   subscriptionStartDate?: string;
   subscriptionNextBillingDate?: string;
   floorCount?: 1 | 2 | 3; // Number of floors in the store layout
+  updatedAt?: string; // ISO timestamp for reliable cross-device profile sync
 }
 
 export interface SalesData {

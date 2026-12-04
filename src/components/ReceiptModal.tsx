@@ -139,10 +139,12 @@ const ReceiptModal: React.FC<ReceiptModalProps> = ({ order, onClose, storeProfil
         <div id="receipt-print-area" className="p-6 bg-white text-gray-900 font-mono text-sm leading-relaxed relative">
             <div className="text-center mb-6">
                 <h2 className="text-xl font-bold uppercase tracking-wider mb-2">{storeProfile.name}</h2>
-                <p className="text-xs text-gray-500">{storeProfile.location}</p>
-                <p className="text-xs text-gray-500">
-                    PAN: {storeProfile.panNumber || '123456789'}
-                </p>
+                {storeProfile.location && (
+                  <p className="text-xs text-gray-500">{storeProfile.location}</p>
+                )}
+                {storeProfile.panNumber && (
+                  <p className="text-xs text-gray-500">PAN: {storeProfile.panNumber}</p>
+                )}
                 <div className="my-3 border-t border-dashed border-gray-300"></div>
                 <p>ORDER #{order.id.slice(0, 8)}</p>
                 <p>{formatOrderDate(order.timestamp)}</p>
@@ -184,8 +186,7 @@ const ReceiptModal: React.FC<ReceiptModalProps> = ({ order, onClose, storeProfil
             </div>
 
             <div className="text-center text-xs text-gray-500">
-                <p>Namaste! Thank you for visiting.</p>
-                <p>Wi-Fi: Guest / coffee123</p>
+                <p>Thank you for visiting!</p>
                 <div className="mt-4">
                   {/* Fake Barcode */}
                   <div className="h-12 bg-gray-900 w-3/4 mx-auto"></div>

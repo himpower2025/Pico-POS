@@ -477,6 +477,19 @@ const PosView: React.FC<PosViewProps> = ({
 
         {/* Menu Grid */}
         <div className="flex-1 overflow-y-auto p-4 md:p-6 bg-gray-50">
+          {filteredMenu.length === 0 ? (
+            <div className="h-full flex flex-col items-center justify-center text-center text-gray-400 py-16 px-4">
+              <Coffee size={40} className="opacity-30 mb-3" />
+              <p className="text-sm font-bold text-gray-600">
+                {menu.length === 0 ? 'No menu items configured yet' : 'No items in this category'}
+              </p>
+              <p className="text-xs text-gray-400 mt-1 max-w-xs">
+                {menu.length === 0
+                  ? 'Go to Settings > Menu to add your own items and prices.'
+                  : 'Try selecting All or another category above.'}
+              </p>
+            </div>
+          ) : (
           <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-4 gap-3 md:gap-4 pb-20 lg:pb-0">
             {filteredMenu.map(item => {
               const isOutOfStock = item.stock <= 0;
@@ -528,6 +541,7 @@ const PosView: React.FC<PosViewProps> = ({
               );
             })}
           </div>
+          )}
         </div>
       </div>
 
