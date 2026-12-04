@@ -733,10 +733,36 @@ export const getDetailedOrders = async (profile: StoreProfile): Promise<Order[]>
   }
 };
 
+const LEGACY_DEFAULT_TABLES = [
+  { id: 1, label: 'T-1', x: 15, y: 15 },
+  { id: 2, label: 'T-2', x: 55, y: 15 },
+  { id: 3, label: 'VIP-1', x: 15, y: 55 },
+  { id: 4, label: 'Patio', x: 55, y: 55 },
+];
+
+const isUntouchedLegacyDefaultTables = (candidate: any[]): boolean => {
+  if (!Array.isArray(candidate) || candidate.length !== LEGACY_DEFAULT_TABLES.length) {
+    return false;
+  }
+  return LEGACY_DEFAULT_TABLES.every((def, idx) => {
+    const t = candidate[idx];
+    return (
+      t &&
+      t.id === def.id &&
+      t.label === def.label &&
+      t.x === def.x &&
+      t.y === def.y &&
+      (t.status === 'empty' || !t.status) &&
+      !t.currentOrderId
+    );
+  });
+};
+
 /**
- * Synchronize tables status securely with localStorage backup
+ * Synchronize tables status securely with localStorage backup.
+ * Automatically removes untouched legacy pre-seeded tables and keeps new stores clean ([]).
  */
-export const syncTablesWithFirebase = async (profile: StoreProfile, tables: any[]): Promise<any[]> => {
+export const syncTablesWithFirebase = async (profile: StoreProfile, _tables: any[] = []): Promise<any[]> => {
   const storeSlug = getStoreSlug(profile);
   const tablesDocRef = doc(db, `stores/${storeSlug}/layout`, 'tables');
   const localTablesKey = `pico_tables_cache_${storeSlug}`;
@@ -746,7 +772,9 @@ export const syncTablesWithFirebase = async (profile: StoreProfile, tables: any[
     const raw = localStorage.getItem(localTablesKey);
     if (raw) {
       const parsed = JSON.parse(raw);
-      if (Array.isArray(parsed)) cachedTables = parsed;
+      if (Array.isArray(parsed)) {
+        cachedTables = isUntouchedLegacyDefaultTables(parsed) ? [] : parsed;
+      }
     }
   } catch {}
 
@@ -772,13 +800,20 @@ export const syncTablesWithFirebase = async (profile: StoreProfile, tables: any[
     }
 
     if (docResult.exists) {
-      const serverTables = docResult.tables || tables;
+      const rawServerTables = Array.isArray(docResult.tables) ? docResult.tables : [];
+      if (isUntouchedLegacyDefaultTables(rawServerTables)) {
+        setDoc(tablesDocRef, { tables: [] }).catch(() => {});
+        try {
+          localStorage.setItem(localTablesKey, JSON.stringify([]));
+        } catch {}
+        return [];
+      }
       try {
-        localStorage.setItem(localTablesKey, JSON.stringify(serverTables));
+        localStorage.setItem(localTablesKey, JSON.stringify(rawServerTables));
       } catch {}
-      return serverTables;
+      return rawServerTables;
     } else {
-      const seedTables = cachedTables || tables;
+      const seedTables = cachedTables || [];
       setDoc(tablesDocRef, { tables: seedTables }).catch(() => {});
       try {
         localStorage.setItem(localTablesKey, JSON.stringify(seedTables));
@@ -787,7 +822,7 @@ export const syncTablesWithFirebase = async (profile: StoreProfile, tables: any[
     }
   } catch (err) {
     console.warn('[Firebase] Tables layout sync fallback:', err);
-    return cachedTables || tables;
+    return cachedTables || [];
   }
 };
 

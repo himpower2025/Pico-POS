@@ -32,13 +32,8 @@ import { formatCurrency } from './lib/utils';
 // Clean empty menu by default — only user-configured items are shown
 const INITIAL_MENU: MenuItem[] = [];
 
-// Initialize tables with some default grid-like coordinates (percentages)
-const INITIAL_TABLES: Table[] = [
-  { id: 1, label: 'T-1', x: 15, y: 15, status: 'empty' },
-  { id: 2, label: 'T-2', x: 55, y: 15, status: 'empty' },
-  { id: 3, label: 'VIP-1', x: 15, y: 55, status: 'empty' },
-  { id: 4, label: 'Patio', x: 55, y: 55, status: 'empty' },
-];
+// Clean empty tables by default — only user-configured tables are shown
+const INITIAL_TABLES: Table[] = [];
 
 const App: React.FC = () => {
   const [storeProfile, setStoreProfile] = useState<StoreProfile | null>(() => {
@@ -56,6 +51,7 @@ const App: React.FC = () => {
   const [lastOrder, setLastOrder] = useState<Order | null>(null);
   const [posKey, setPosKey] = useState(0);
   const [isSyncing, setIsSyncing] = useState(false);
+  const [isLoggingOut, setIsLoggingOut] = useState(false);
   const hasLoadedRef = useRef(false);
   const profileSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pendingProfileRef = useRef<StoreProfile | null>(null);
@@ -199,14 +195,16 @@ const App: React.FC = () => {
   // If not logged in, show Login View
   if (!storeProfile) {
     return (
-      <LoginView 
-        onLogin={(profile) => {
-          try {
-            localStorage.setItem('pico_active_store_profile', JSON.stringify(profile));
-          } catch {}
-          setStoreProfile(profile);
-        }} 
-      />
+      <div key="login-view" className="min-h-screen bg-gray-100 animate-app-enter">
+        <LoginView 
+          onLogin={(profile) => {
+            try {
+              localStorage.setItem('pico_active_store_profile', JSON.stringify(profile));
+            } catch {}
+            setStoreProfile(profile);
+          }} 
+        />
+      </div>
     );
   }
 
@@ -415,6 +413,9 @@ const App: React.FC = () => {
   };
 
   const handleLogout = async () => {
+    if (isLoggingOut) return;
+    setIsLoggingOut(true);
+
     if (profileSaveTimerRef.current) {
       clearTimeout(profileSaveTimerRef.current);
       profileSaveTimerRef.current = null;
@@ -437,6 +438,10 @@ const App: React.FC = () => {
     } catch (err) {
       console.warn('[Firebase Auth] Sign out warning:', err);
     }
+
+    // Allow fade-out transition to complete smoothly before returning to LoginView
+    await new Promise((resolve) => setTimeout(resolve, 220));
+
     setStoreProfile(null);
     setMenu([]);
     setOrders([]);
@@ -444,6 +449,7 @@ const App: React.FC = () => {
     setLastOrder(null);
     setShowNotifCenter(false);
     setMode(AppMode.POS);
+    setIsLoggingOut(false);
   };
 
   const renderContent = () => {
@@ -537,7 +543,12 @@ const App: React.FC = () => {
   const sidebarTheme = "bg-slate-900"; 
 
   return (
-    <div className="flex h-screen w-screen bg-gray-100 text-gray-900 font-sans overflow-hidden flex-col-reverse md:flex-row relative">
+    <div
+      key="pos-shell"
+      className={`flex h-screen w-screen bg-gray-100 text-gray-900 font-sans overflow-hidden flex-col-reverse md:flex-row relative transition-all duration-300 ease-out ${
+        isLoggingOut ? 'opacity-0 scale-[0.99]' : 'animate-app-enter'
+      }`}
+    >
       
       {/* Premium Linear Top Sync Bar */}
       {isSyncing && (
@@ -629,7 +640,7 @@ const App: React.FC = () => {
       </nav>
 
       {/* Main Content Area */}
-      <main className="flex-1 relative overflow-hidden">
+      <main key={mode} className="flex-1 relative overflow-hidden animate-view-enter">
         {renderContent()}
       </main>
 

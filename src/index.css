@@ -13,6 +13,43 @@ body {
   overscroll-behavior-y: none; /* Prevent pull-to-refresh on mobile */
 }
 
+@keyframes appEnter {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.992);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes viewEnter {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.animate-app-enter {
+  animation: appEnter 0.42s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.animate-view-enter {
+  animation: viewEnter 0.26s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-app-enter,
+  .animate-view-enter {
+    animation: none;
+  }
+}
+
 /* Custom Scrollbar */
 ::-webkit-scrollbar {
   width: 8px;

@@ -252,30 +252,28 @@ const SettingsView: React.FC<SettingsViewProps> = ({
   // --- Floor Plan Handlers ---
   const handleAddTable = () => {
       const newId = Math.max(...tables.map(t => t.id), 0) + 1;
+      const colIndex = tables.length % 4;
+      const rowOffset = Math.floor(tables.length / 4) % 2;
+      const defaultY = floorCount === 3 ? 72 + rowOffset * 10 : floorCount === 2 ? 58 + rowOffset * 14 : 20 + rowOffset * 25;
       onUpdateTables([...tables, { 
           id: newId, 
           label: `T-${newId}`, 
-          x: 10, 
-          y: 10, 
+          x: 15 + colIndex * 20, 
+          y: defaultY, 
           status: 'empty' 
       }]);
   };
 
-  const handleResetTables = () => {
+  const handleClearTables = () => {
       setConfirmModal({
         isOpen: true,
-        title: 'Reset Floor Layout',
-        message: 'Are you sure you want to reset the tables to the default layout (4 tables)? Your current custom table positions and counts will be completely overwritten.',
-        confirmText: 'Reset Layout',
+        title: 'Clear Floor Layout',
+        message: 'Are you sure you want to remove all tables from the floor plan?',
+        confirmText: 'Clear All',
         cancelText: 'Cancel',
         isDanger: true,
         onConfirm: () => {
-          onUpdateTables([
-              { id: 1, label: 'T-1', x: 15, y: 15, status: 'empty' },
-              { id: 2, label: 'T-2', x: 55, y: 15, status: 'empty' },
-              { id: 3, label: 'VIP-1', x: 15, y: 55, status: 'empty' },
-              { id: 4, label: 'Patio', x: 55, y: 55, status: 'empty' },
-          ]);
+          onUpdateTables([]);
           setConfirmModal(prev => ({ ...prev, isOpen: false }));
         }
       });
@@ -686,13 +684,15 @@ const SettingsView: React.FC<SettingsViewProps> = ({
                                 <LayoutTemplate size={18} /> Add Table
                             </button>
 
-                            <button 
-                                onClick={handleResetTables}
-                                className="bg-red-50 border border-red-200 hover:bg-red-100 text-red-600 px-4 py-2 rounded-xl font-bold flex items-center gap-2 shadow-sm transition"
-                                title="Reset tables to default 4-table layout"
-                            >
-                                <RefreshCw size={16} /> Reset (1/3)
-                            </button>
+                            {tables.length > 0 && (
+                              <button 
+                                  onClick={handleClearTables}
+                                  className="bg-red-50 border border-red-200 hover:bg-red-100 text-red-600 px-4 py-2 rounded-xl font-bold flex items-center gap-2 shadow-sm transition"
+                                  title="Remove all tables from floor plan"
+                              >
+                                  <Trash2 size={16} /> Clear All
+                              </button>
+                            )}
                         </div>
                     </div>
 
@@ -762,7 +762,16 @@ const SettingsView: React.FC<SettingsViewProps> = ({
                             )}
                         </div>
 
-                        {tables.map(table => (
+                        {tables.length === 0 ? (
+                            <div className="absolute inset-0 flex flex-col items-center justify-center text-center px-6 z-10 pointer-events-none">
+                                <div className="bg-white/90 backdrop-blur-sm border border-slate-200 rounded-2xl px-6 py-5 shadow-sm max-w-sm">
+                                    <p className="text-sm font-bold text-slate-700">No tables added yet</p>
+                                    <p className="text-xs text-slate-500 mt-1">
+                                        Your floor plan is empty. Click &ldquo;Add Table&rdquo; above to add and arrange tables for your store.
+                                    </p>
+                                </div>
+                            </div>
+                        ) : tables.map(table => (
                             <div 
                                 key={table.id}
                                 onMouseDown={(e) => handleDragStart(e, table.id)}

@@ -57,6 +57,7 @@ const LoginView: React.FC<LoginViewProps> = ({ onLogin }) => {
   const [password, setPassword] = useState('');
   const [isLoading, setIsLoading] = useState(false);
   const [isGoogleLoading, setIsGoogleLoading] = useState(false);
+  const [isTransitioning, setIsTransitioning] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const googleAttemptRef = React.useRef(false);
@@ -342,6 +343,14 @@ const LoginView: React.FC<LoginViewProps> = ({ onLogin }) => {
       };
     };
 
+    const triggerSmoothLogin = async (targetProfile: StoreProfile) => {
+      if (mountedRef.current) {
+        setIsTransitioning(true);
+      }
+      await new Promise((resolve) => setTimeout(resolve, 240));
+      onLogin(targetProfile);
+    };
+
     try {
       // Wait up to 9s with a distinct timeout sentinel so slow connections NEVER look like a brand-new user
       const result = await withTimeout<StoreProfile | null | '__TIMEOUT__'>(
@@ -356,7 +365,7 @@ const LoginView: React.FC<LoginViewProps> = ({ onLogin }) => {
           try {
             localStorage.setItem(localProfileKey, JSON.stringify(finalProfile));
           } catch {}
-          onLogin(finalProfile);
+          await triggerSmoothLogin(finalProfile);
         } else {
           setErrorMsg('Connection timed out while loading your saved store settings. Please check your internet connection (or disable VPN/ad-blocker) and try again.');
         }
@@ -404,12 +413,12 @@ const LoginView: React.FC<LoginViewProps> = ({ onLogin }) => {
         });
       }
 
-      onLogin(profile);
+      await triggerSmoothLogin(profile);
     } catch (err) {
       console.error('[Firebase Login] Error loading profile:', err);
       if (localBackup) {
         const { profile: finalProfile } = applySubscriberStatus(localBackup);
-        onLogin(finalProfile);
+        await triggerSmoothLogin(finalProfile);
       } else {
         const msg = err instanceof Error ? err.message : '';
         const isTimeout = msg.includes('SERVER_READ_TIMEOUT') || (err as any)?.name === 'AbortError';
@@ -430,10 +439,14 @@ const LoginView: React.FC<LoginViewProps> = ({ onLogin }) => {
     }
   };
 
-  const busy = isLoading || isGoogleLoading;
+  const busy = isLoading || isGoogleLoading || isTransitioning;
 
   return (
-    <div className="min-h-screen flex items-center justify-center bg-gray-100 p-4">
+    <div
+      className={`min-h-screen flex items-center justify-center bg-gray-100 p-4 transition-all duration-300 ease-out ${
+        isTransitioning ? 'opacity-0 scale-[0.985]' : 'opacity-100 scale-100'
+      }`}
+    >
       <div className="flex w-full max-w-5xl bg-white rounded-3xl shadow-2xl overflow-hidden flex-col md:flex-row">
         
         {/* Left Side - Brand / Art */}
