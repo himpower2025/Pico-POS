@@ -23,6 +23,8 @@ import {
   signInWithRedirect, 
   getRedirectResult, 
   signOut,
+  deleteUser,
+  reauthenticateWithPopup,
   User
 } from 'firebase/auth';
 import { MenuItem, Order, StoreProfile } from '../types';
@@ -116,6 +118,75 @@ export const logoutFirebaseUser = async (): Promise<void> => {
     await signOut(auth);
   } catch (err) {
     console.warn('[Firebase Auth] Sign out warning:', err);
+  }
+};
+
+/**
+ * Permanently deletes the current user's store data in Firestore, local cache, and Firebase Auth account.
+ */
+export const deleteMyAccount = async (profileOrEmail?: StoreProfile | string): Promise<void> => {
+  const currentUser = auth.currentUser;
+  let storeSlug: string | null = null;
+
+  if (typeof profileOrEmail === 'string' && profileOrEmail.trim()) {
+    storeSlug = emailToStoreId(profileOrEmail);
+  } else if (profileOrEmail && typeof profileOrEmail === 'object') {
+    storeSlug = getStoreSlug(profileOrEmail);
+  } else if (currentUser?.email) {
+    storeSlug = emailToStoreId(currentUser.email);
+  } else {
+    try {
+      const activeRaw = localStorage.getItem('pico_active_store_profile');
+      if (activeRaw) {
+        const parsed = JSON.parse(activeRaw) as StoreProfile;
+        storeSlug = getStoreSlug(parsed);
+      }
+    } catch {}
+  }
+
+  if (storeSlug) {
+    const subCollections = ['menu', 'orders', 'daily_summaries', 'layout', 'metadata'];
+    for (const subCol of subCollections) {
+      try {
+        const snap = await getDocs(collection(db, `stores/${storeSlug}/${subCol}`));
+        if (!snap.empty) {
+          const batch = writeBatch(db);
+          snap.forEach((d) => batch.delete(d.ref));
+          await batch.commit();
+        }
+      } catch (err) {
+        console.warn(`[Account Deletion] Failed clearing ${subCol}:`, err);
+      }
+    }
+    try {
+      await deleteDoc(doc(db, 'stores', storeSlug));
+    } catch {}
+
+    try {
+      localStorage.removeItem('pico_active_store_profile');
+      localStorage.removeItem(`pico_store_profile_${storeSlug}`);
+      localStorage.removeItem(`pico_menu_cache_${storeSlug}`);
+      localStorage.removeItem(`pico_menu_version_${storeSlug}`);
+      localStorage.removeItem(`pico_tables_cache_${storeSlug}`);
+      localStorage.removeItem(`pico_operating_expenses_${storeSlug}`);
+    } catch {}
+  } else {
+    try {
+      localStorage.removeItem('pico_active_store_profile');
+    } catch {}
+  }
+
+  if (currentUser) {
+    try {
+      await deleteUser(currentUser);
+    } catch (err: any) {
+      if (err?.code === 'auth/requires-recent-login') {
+        await reauthenticateWithPopup(currentUser, googleProvider);
+        await deleteUser(currentUser);
+      } else {
+        throw err;
+      }
+    }
   }
 };
 
